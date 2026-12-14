@@ -1,6 +1,6 @@
 services:
   backend:
-    image: ghcr.io/ar00n/alpr-rust/backend:latest
+    image: ghcr.io/baguskp/alpr-rust-indonesia/backend:latest
     restart: unless-stopped
     # ports:
     #   - "3000:3000"
@@ -15,7 +15,7 @@ services:
       - backend_snapshots:/app/snapshots
 
   frontend:
-    image: ghcr.io/ar00n/alpr-rust/frontend:latest
+    image: ghcr.io/baguskp/alpr-rust-indonesia/frontend:latest
     restart: unless-stopped
     ports:
       - "8080:80"
