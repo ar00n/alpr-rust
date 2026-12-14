@@ -47,6 +47,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::mjpeg_stream_handler))
         .routes(routes!(handlers::list_cameras))
         .routes(routes!(handlers::get_camera_frame))
+        .routes(routes!(handlers::get_display_config))
         .routes(routes!(handlers::change_password))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -92,6 +93,7 @@ pub fn build_router(state: AppState) -> Router {
             handlers::get_display_key,
             handlers::delete_display_key
         ))
+        .routes(routes!(handlers::update_display_config))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

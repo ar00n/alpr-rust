@@ -310,3 +310,11 @@ mod roi_tests {
         assert_eq!(roi.to_pixels(1920, 1080), (480, 540, 960, 540));
     }
 }
+
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DisplayConfig {
+    /// Tampilkan area ROI saja (zoom) di layar kios.
+    pub zoom: bool,
+    /// Tampilkan kotak ROI di atas video.
+    pub show_roi: bool,
+}

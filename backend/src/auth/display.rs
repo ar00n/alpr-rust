@@ -17,6 +17,7 @@ pub const ALLOWED_PREFIXES: &[&str] = &[
     "/api/snapshot",
     "/api/stream",
     "/api/health",
+    "/api/display-config",
 ];
 
 pub fn generate() -> String {

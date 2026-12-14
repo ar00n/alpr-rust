@@ -189,8 +189,23 @@ export default function Display() {
   const [displayKey, setDisplayKey] = useState<string | null>(() =>
     localStorage.getItem('display_key'),
   );
-  const showRoi = new URLSearchParams(window.location.search).get('roi') === '1';
-  const zoom = new URLSearchParams(window.location.search).get('zoom') === '1';
+  // Mode tampilan: dari URL (?roi=1/?zoom=1) menimpa setting server.
+  const params = new URLSearchParams(window.location.search);
+  const roiParam = params.get('roi');
+  const zoomParam = params.get('zoom');
+
+  const { data: displayConfig } = useQuery({
+    queryKey: ['display-config'],
+    enabled: Boolean(token) || Boolean(displayKey),
+    staleTime: 30_000,
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ zoom: boolean; show_roi: boolean }>('/api/display-config').then(
+        (r) => r.data,
+      ),
+  });
+
+  const showRoi = roiParam === '1' || (roiParam === null && Boolean(displayConfig?.show_roi));
+  const zoom = zoomParam === '1' || (zoomParam === null && Boolean(displayConfig?.zoom));
 
   // Kios bisa dibuka dengan display key (read-only, tanpa akun):
   //   /display?key=xxxx   atau   /display?token=<JWT>

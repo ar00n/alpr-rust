@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 
 const QUERY_KEY = ['display-key'];
+const CONFIG_KEY = ['display-config'];
 
 /** Key read-only untuk halaman kios /display (tanpa akun, tanpa expiry otomatis). */
 export default function DisplayKeySettings() {
@@ -30,6 +31,20 @@ export default function DisplayKeySettings() {
   const revoke = useMutation({
     mutationFn: () => AXIOS_INSTANCE.delete('/api/settings/display-key').then((r) => r.data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+
+  const { data: config } = useQuery({
+    queryKey: CONFIG_KEY,
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ zoom: boolean; show_roi: boolean }>('/api/display-config').then(
+        (r) => r.data,
+      ),
+  });
+
+  const saveConfig = useMutation({
+    mutationFn: (payload: { zoom: boolean; show_roi: boolean }) =>
+      AXIOS_INSTANCE.put('/api/settings/display-config', payload).then((r) => r.data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: CONFIG_KEY }),
   });
 
   const key = data?.display_key ?? null;
@@ -98,6 +113,40 @@ export default function DisplayKeySettings() {
             Buat display key
           </Button>
         )}
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm font-medium">Mode tampilan</p>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={Boolean(config?.zoom)}
+              disabled={!config || saveConfig.isPending}
+              onChange={(e) => saveConfig.mutate({ zoom: e.target.checked, show_roi: Boolean(config?.show_roi) })}
+            />
+            <span>
+              <span className="font-medium">Zoom ke area ROI</span>
+              <span className="block text-xs text-muted-foreground">
+                Layar menampilkan area ROI saja (diperbesar). Tanpa ini, seluruh frame ditampilkan.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={Boolean(config?.show_roi)}
+              disabled={!config || saveConfig.isPending}
+              onChange={(e) => saveConfig.mutate({ zoom: Boolean(config?.zoom), show_roi: e.target.checked })}
+            />
+            <span>
+              <span className="font-medium">Tampilkan kotak ROI</span>
+              <span className="block text-xs text-muted-foreground">
+                Garis putus-putus area analisis di atas video (tidak berguna saat zoom aktif).
+              </span>
+            </span>
+          </label>
+        </div>
+
         <p className="text-xs text-muted-foreground">
           Key ini tidak punya masa berlaku otomatis — cabut/rotate kalau layar dipindah atau
           perangkatnya hilang.
