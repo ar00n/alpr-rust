@@ -1,181 +1,210 @@
-# 🚘 High-Performance ALPR / ANPR System
+# 🚘 ALPR Rust — Indonesia
+
+Sistem Automatic License Plate Recognition (ALPR) untuk **plat nomor Indonesia**, dengan
+backend Rust berperforma tinggi (ONNX Runtime + GStreamer) dan dashboard React.
+Mendukung **banyak kamera RTSP sekaligus** (4–6), zoom digital per kamera (ROI), dan
+halaman kios untuk layar di lokasi.
+
+Repo ini adalah fork dari [ar00n/alpr-rust](https://github.com/ar00n/alpr-rust) yang
+ditambah dukungan plat Indonesia, multi-kamera, hardening keamanan, dan alur verifikasi
+manusia → dataset latih.
 
 ![Rust](https://img.shields.io/badge/rust-%23000000.svg?style=for-the-badge&logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB)
 ![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
-![ONNX](https://img.shields.io/badge/ONNX-005CED?style=for-the-badge&logo=onnx&logoColor=white)
-
-A real-time Automatic License Plate Recognition (ALPR) application built with a high-performance **Rust** backend and a modern **Vite + Shadcn UI** frontend. 
-
-The inference pipeline leverages **ONNX Runtime (ort)**—with support for **CUDA** and **Intel OpenVINO** hardware acceleration—for low-latency YOLO object detection and PaddleOCR recognition. It includes full **GStreamer** integration for robust, real-time video stream ingestion.
-
-⚡ **Automated Action Engine:** When a license plate matching your **Allow List** is detected, the system can automatically execute custom webhooks and HTTP actions to trigger smart barriers, send notifications, or integrate with external APIs (e.g., Home Assistant, IoT controllers, security logs).
+![ONNX](https://img.shields.io/badge/ONNX-%23005CED.svg?style=for-the-badge&logo=onnx&logoColor=white)
 
 ---
 
-  <p align="center">
-    <b>Real-Time Stream Overview</b><br>
-    <img src="https://github.com/ar00n/alpr-rust/blob/main/demo_pictures/live.jpg" width="800" alt="Live">
-  </p>
-  
-  <p align="center">
-    <b>License Plate Detection Log</b><br>
-    <img src="https://github.com/ar00n/alpr-rust/blob/main/demo_pictures/history.jpg" width="800" alt="Detections">
-  </p>
+## ✨ Yang membedakan fork ini
 
-  <p align="center">
-    <b>License Plate Allow List</b><br>
-    <img src="https://github.com/ar00n/alpr-rust/blob/main/demo_pictures/allowlist.jpg?raw=true" width="800" alt="Allowlist">
-  </p>
+### Kecocokan plat Indonesia
+- Normalisasi pola RI `1–2 huruf + 1–4 angka + 1–3 huruf` (3–9 karakter), dengan koreksi
+  karakter yang sering tertukar: `0↔O`, `1↔I`, `8↔B`, `2↔Z`, `6↔G`, `5↔S`.
+- Tiga skema warna plat ditangani otomatis: **hitam di atas kuning** (niaga),
+  **hitam di atas putih** (dinas/listrik), **putih di atas hitam** (pribadi) —
+  yang terakhir di-invert sebelum masuk model OCR.
+- Allow list dan hasil OCR memakai **bentuk kanonik yang sama**, jadi `B 1234 XYZ`,
+  `b-1234-xyz`, dan `B1234XYZ` dianggap plat yang sama.
+- Template plat UK/EU bawaan proyek asal dihapus karena merusak plat RI
+  (`D 12 AB` → `D-I--48`).
 
-  <p align="center">
-    <b>Actions</b><br>
-    <img src="https://github.com/ar00n/alpr-rust/blob/main/demo_pictures/actions.jpg?raw=true" width="800" alt="Actions">
-  </p>
+### Multi-kamera (4–6 RTSP)
+- Tabel `cameras`: satu baris per kamera (nama, URL, FPS, enabled, ROI).
+- Satu task ingest GStreamer per kamera, **satu worker inferensi** dengan antrean gabungan.
+- Semua pembacaan menyimpan `camera_id`; History, Live View, dan `/display` menampilkan
+  asal kamera.
+- **Voting multi-frame**: plat harus terbaca identik beberapa kali (`PLATE_MIN_VOTES`,
+  default 2 dalam 5 detik) sebelum dicatat — mengurangi gerbang terbuka karena salah baca.
+- **ROI / zoom digital** per kamera: hanya area yang dipilih yang dianalisis (plat dapat
+  1.7–2.5× piksel lebih banyak di input 640, gangguan di luar area dibuang).
+  Dipilih dengan drag langsung di frame kamera (Settings → Kamera → Edit).
 
-  <p align="center">
-    <b>Settings</b><br>
-    <img src="https://github.com/ar00n/alpr-rust/blob/main/demo_pictures/settings.jpg" width="800" alt="Settings">
-  </p>
+### Layar kios `/display`
+- Halaman layar penuh: stream semua kamera + 3 plat terakhir per kamera
+  (ALLOWED/DENIED), jam berjalan, refresh 3 detik.
+- Diakses tanpa akun memakai **display key** read-only (`/display?key=…`):
+  hanya boleh `GET` pada kamera, history, snapshot, stream, health.
+  Key bisa di-rotate/dicabut kapan saja dari Settings.
 
----
+### Human-in-the-loop → dataset latih
+- Setiap pembacaan menyimpan **crop plat kualitas tinggi** dan **teks OCR mentah**
+  beserta **probabilitas per karakter** (karakter ragu ditandai merah di UI).
+- Tombol **Benar / Koreksi** per pembacaan di History (plat koreksi otomatis
+  dinormalisasi ke bentuk kanonik).
+- **Export dataset CSV** (`file,label,plate_ocr,plate_raw`) dari baris yang sudah
+  diverifikasi → siap dipakai retrain model OCR.
 
-## 🏗 System Architecture
-
-```text
-                                  🌐 Internet
-                                       | (No Port Forwarding Required)
-                                       v
-+-------------------------------------------------------------------------+
-|                              Docker Compose                             |
-|                                                                         |
-|  +----------------------+        +-----------------------------------+  |
-|  |  Cloudflare Tunnel   | -----> |     Frontend Container (Nginx)    |  |
-|  |  (cloudflared)       |        |     Vite + React + Shadcn UI      |  |
-|  +----------------------+        +-----------------------------------+  |
-|                                                    |                    |
-|                                           Proxy / API (Port 3000)       |
-|                                                    v                    |
-|                                          +-------------------+          |
-|                                          |      Backend      |          |
-|                                          |    (Axum Web)     |          |
-|                                          +---------+---------+          |
-|                                                    |                    |
-|                                         SQLite DB  |  ort               |
-|                                        +-----------+-----+              |
-|                                        | ANPR Engine     |              |
-|                                        | (YOLO + PP-OCR) |              |
-|                                        +-------+---------+              |
-+------------------------------------------------|------------------------+
-                                                 |
-                              Allow-list Match   | (HTTP Webhooks)
-                              Triggers Action    v
-                                     +-----------------------+
-                                     |  External Services    |
-                                     | (Gates, APIs, Alerts) |
-                                     +-----------------------+
-```
+### Keamanan & operasional
+- Rate limit login (5 percobaan / 5 menit per username).
+- **Paksa ganti password default**: selama akun masih memakai `admin`/`admin`,
+  hanya request `GET` yang diizinkan (dashboard terbaca, tidak bisa mengubah data).
+- Kredensial RTSP **tidak disimpan plaintext**: URL disimpan tanpa user/password,
+  kredensial dienkripsi AES-GCM.
+- CORS tidak lagi wildcard (`CORS_ALLOWED_ORIGINS` opsional), kredensial diredaksi di log.
+- `/api/health` (untuk Docker HEALTHCHECK), `/api/stats` (metrik frame/inferensi),
+  watchdog umur frame (badge “0 frame Xs”), backup SQLite harian, retensi
+  snapshot/history dijalankan periodik.
 
 ---
 
-## ⚡ Key Features
+## 🧠 Model
 
-- **Real-Time Detection & Recognition:** YOLO object detection combined with PaddleOCR for high-accuracy text extraction.
-- **Hardware Acceleration:** Native support for CUDA and Intel OpenVINO for high-throughput AI inference.
-- **RTSP & Video Stream Ingestion:** Native hardware-accelerated video streaming powered by GStreamer.
-- **Secure Remote Access (Zero Trust):** Built-in Cloudflare Tunnel support for secure remote access without router port forwarding.
-- **Allow List Management:** Maintain a secure database of authorized vehicles/license plates.
-- **Automated Webhooks / Custom Actions:** Dispatch dynamic HTTP requests automatically upon detecting allow-listed vehicles.
-- **Secure Encrypted Storage:** Sensitive HTTP authentication details (tokens, passwords) are encrypted using Ed25519 before being stored in the database.
-
----
-
-## 🛠 Tech Stack
-
-### **Backend**
-* **Framework:** Rust, [Axum](https://github.com/tokio-rs/axum)
-* **API Documentation:** OpenAPI / Swagger via [Utoipa](https://github.com/juhoteperi/utoipa)
-* **ML / Inference Engine:** `ort` (ONNX Runtime) 
-* **Video Pipeline:** GStreamer 1.0 (RTSP & video file ingestion)
-* **Database:** SQLite managed via [SQLx](https://github.com/launchbadge/sqlx) (with auto-migrations)
-* **Key Encryption:** Ed25519 keypair authentication & encrypted payload secret storage
-
-### **Frontend**
-* **Framework:** Vite + React (TypeScript)
-* **UI & Components:** Tailwind CSS, [Shadcn UI](https://ui.shadcn.com/)
-* **Package Manager:** `pnpm`
-* **Web Server:** Nginx (Containerized SPA host & reverse proxy)
-
----
-
-## ⚙️ Custom Actions / Webhooks
-
-When a license plate is recognized and matched against the **Allow List**, the backend triggers all configured **Custom Actions**. This allows seamless integration with relays, gate controllers, Home Assistant, Slack/Discord webhooks, or custom APIs.
-
-### Action Capabilities
-* **HTTP Methods Supported:** `GET`, `POST`, `PUT`, `DELETE`, `PATCH`
-* **Authentication Types:** `NONE`, `BASIC`, `BEARER`, `API_KEY` (Auth secrets are securely stored as encrypted JSON).
-* **Dynamic Body Templating:** Inject variable values into request payloads. Example: `{"plate": "${LICENCE_PLATE}"}`
-* **Custom Headers:** Configurable JSON object containing key-value request headers.
-
----
-
-## 🧠 ML Inference Models
-
-The core ANPR pipeline relies on the following model files (located inside `backend/models/`). 
-*Note: These are pre-packaged within the repository and pre-built Docker images, requiring no manual downloads.*
-
-| File | Description |
+| File | Keterangan |
 |---|---|
-| `number-plate-yolo26n.onnx` | YOLO-based license plate bounding box detector |
-| `PP-OCRv6_small_rec_onnx.onnx` | PaddleOCR v6 small text recognition model |
+| `backend/models/number-plate-yolo26n.onnx` | Detektor bounding box plat (YOLO, output `[1,N,6]`) |
+| `backend/models/PP-OCRv6_small_rec_onnx.onnx` | PaddleOCR v6 small (recognition) |
+| `backend/models/ppocrv6_dict.txt` | Kamus karakter OCR |
 
----
+Semua model bisa diganti **tanpa build ulang** lewat env:
 
-## 🚀 Quick Start (Docker Compose)
-
-The easiest way to run the application is using the pre-built Docker images hosted on GitHub.
-
-### 1. Prerequisites
-- [Git](https://git-scm.com/) installed.
-- [Docker](https://docs.docker.com/get-docker/) & [Docker Compose](https://docs.docker.com/compose/install/) installed.
-
-### 2. Configure Environment & Cloudflare Tunnel (Optional)
-To securely access your dashboard over the internet **without port forwarding**, you can provide a Cloudflare Tunnel token.
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/ar00n/alpr-rust.git
-   cd alpr-rust
-   ```
-2. Create a `.env` file in the root directory:
-   ```bash
-   touch .env
-   ```
-3. Add your Cloudflare Tunnel token to the `.env` file (if you have one):
-   ```env
-   CLOUDFLARE_TOKEN=your_cloudflare_tunnel_token_here
-   ```
-
-### 3. Run the Application
-From the repository root, start the full stack using the production compose file:
-
-```bash
-docker compose -f docker-compose.prod.yml up -d
-```
-
-**Accessing the System:**
-* **Local Web Application:** `http://localhost:8080` (or via your Cloudflare Tunnel domain if configured).
-* **Backend API / Swagger Docs:** `http://localhost:3000/swagger-ui` *(Note: Port 3000 must be exposed in your compose file to access this directly).*
-
-### 4. Stop the Application
-```bash
-docker compose -f docker-compose.prod.yml down
+```env
+PLATE_DETECTOR_MODEL=models/number-plate-yolo26n.onnx
+PLATE_OCR_MODEL=models/PP-OCRv6_small_rec_onnx.onnx
+PLATE_OCR_DICT=models/ppocrv6_dict.txt
 ```
 
 ---
 
-## 📖 Project Documentation
+## 🚀 Menjalankan (Docker, build lokal)
 
-- [Backend Documentation (`backend/README.md`)](./backend/README.md) – Native building, GStreamer setup, custom action handlers, database migrations, and API docs.
-- [Frontend Documentation (`frontend/README.md`)](./frontend/README.md) – Local Vite development, component libraries, and scripts.
+```bash
+git clone https://github.com/baguskp/alpr-rust-indonesia.git
+cd alpr-rust-indonesia
+
+# build image lokal (backend + frontend)
+docker compose build
+docker compose up -d
+```
+
+| Akses | URL |
+|---|---|
+| Dashboard | `http://localhost:8080` |
+| Layar kios | `http://localhost:8080/display?key=<display-key>` |
+| Swagger | `http://localhost:3000/swagger-ui` — perlu mengekspos port `3000` di compose (`ports: - "3000:3000"`); nginx hanya mem-proxy `/api/*` |
+| Health | `http://localhost:8080/api/health` |
+
+Instalasi pertama: login `admin` / `admin` → **wajib ganti password** sebelum bisa
+mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key bila perlu.
+
+### Environment penting
+
+| Variabel | Default | Fungsi |
+|---|---|---|
+| `DATABASE_URL` | `sqlite:///app/data/anpr.db?mode=rwc` | Lokasi SQLite |
+| `SNAPSHOT_DIR` | `/app/snapshots` | Snapshot full-frame + crop plat |
+| `BACKUP_DIR` | `/app/data/backups` | Backup harian (7 terakhir) |
+| `ENABLE_CUDA` / `ENABLE_OPENVINO` | `false` | Akselerasi inferensi |
+| `PLATE_MIN_VOTES` | `2` | Jumlah bacaan identik sebelum dicatat |
+| `PLATE_VOTE_WINDOW_SECS` | `5` | Jendela waktu voting |
+| `CORS_ALLOWED_ORIGINS` | (kosong) | Daftar origin dipisah koma; kosong = hanya same-origin |
+| `PLATE_DETECTOR_MODEL` / `PLATE_OCR_MODEL` / `PLATE_OCR_DICT` | lihat tabel model | Ganti model tanpa build |
+| `ENCRYPTION_KEY` | (file di `data/keys/`) | Kunci AES-256 (Base64) untuk kredensial RTSP & secret action |
+
+> ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,
+> kredensial kamera tidak bisa didekripsi dan harus diisi ulang.
+
+---
+
+## ⚙️ Cara kerja singkat
+
+```
+RTSP per kamera → GStreamer (videorate = fps kamera)
+    ├─ JPEG  → /api/stream?camera_id=N  (live view + /display)
+    └─ frame → antrean bersama → YOLO 640 → crop ROI → enhance (grayscale,
+               invert bila plat gelap, percentile stretch) → PP-OCR
+               → normalisasi plat RI → voting → simpan (DB + snapshot + crop)
+    → cek allow list → (opsional) HTTP action / gerbang
+```
+
+---
+
+## 🔌 Endpoint utama
+
+| Method | Path | Keterangan |
+|---|---|---|
+| `POST` | `/api/auth/login` | Login (rate limited) |
+| `GET` | `/api/cameras` | Daftar kamera + status + umur frame |
+| `POST/PUT/DELETE` | `/api/cameras[/{id}]` | CRUD kamera (admin), uji koneksi RTSP |
+| `GET` | `/api/cameras/{id}/frame` | Satu frame untuk pemilih ROI |
+| `GET` | `/api/stream?camera_id=N` | Stream MJPEG |
+| `GET` | `/api/history` | Riwayat (filter: `camera_id`, `from`, `to`, `plate`) |
+| `PATCH` | `/api/history/{id}/verify` | Verifikasi benar/koreksi |
+| `GET` | `/api/history/dataset` | Export CSV dataset terverifikasi |
+| `GET/POST/DELETE` | `/api/settings/display-key` | Kelola display key (admin) |
+| `GET/PUT` | `/api/settings/gate` | Saklar darurat trigger gerbang/webhook |
+| `GET` | `/api/health`, `/api/stats` | Status & metrik |
+
+---
+
+## 📏 Batasan yang perlu diketahui
+
+Sistem ini **tidak bisa membaca plat yang tidak terekam dengan ukuran layak**.
+Dari pengukuran pada kamera uji:
+
+| Kebutuhan | Nilai |
+|---|---|
+| Lebar plat di frame asli | **≥ 120 px** (ideal 180–250 px) |
+| Tinggi karakter | ≥ 25 px |
+| Plat | harus **utuh di dalam frame** dan di dalam ROI |
+| FPS | 1–2 per kamera cukup untuk 4–6 kamera di CPU |
+
+Kamera yang dipasang jauh/menghadap ke bawah (plat < 40 px atau terpotong) akan
+menghasilkan **0 deteksi** — itu masalah optik, bukan software. Naikkan zoom optik,
+dekatkan/geser kamera, atau pakai sub-stream khusus ANPR.
+
+Detektor bawaan juga belum dilatih khusus plat Indonesia: pada uji lapangan model ini
+masih bisa salah menganggap kerucut lalu lintas sebagai plat. Untuk produksi,
+fine-tune dengan gambar dari kamera sendiri (lihat `tools/`).
+
+---
+
+## 🛠 Tools verifikasi & dataset
+
+| Tool | Fungsi |
+|---|---|
+| `tools/grab_frames.py` | Rekam frame ber-motion-detection dari stream (bahan uji/dataset) |
+| `tools/probe_plate.py` | Ukur: adakah plat terdeteksi + hasil OCR pada frame asli |
+| `tools/check_model.py` | Validasi file ONNX cocok dengan decoder backend (`[1,N,6]`) |
+| `tools/prepare_dataset.py` | Susun struktur dataset YOLO (label kosong = hard negative) |
+| `tools/train_plate.py` | Fine-tune YOLO + export ONNX (`nms=True`) |
+
+Contoh menjalankan probe:
+
+```bash
+docker run --rm -v "$PWD:/app" -v "$PWD/backend/models:/models:ro" \
+  -v "/path/ke/frames:/frames:ro" -v "$PWD/probe_out:/out" python:3.12-slim bash -c \
+  "pip install -q onnxruntime pillow numpy && python /app/tools/probe_plate.py --frames /frames"
+```
+
+---
+
+## 📖 Dokumentasi lain
+
+- [Backend (`backend/README.md`)](./backend/README.md) — build native, GStreamer, migrasi, API
+- [Frontend (`frontend/README.md`)](./frontend/README.md) — Vite, komponen, skrip
+
+## 📄 Lisensi
+
+MIT — sama seperti proyek asal. Kredit untuk [ar00n/alpr-rust](https://github.com/ar00n/alpr-rust)
+sebagai dasar proyek ini.
