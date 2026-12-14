@@ -43,6 +43,32 @@ pub fn encrypt(username: &str, password: &str, key: &[u8]) -> Result<String, App
     crypto::encrypt_data(&json, key)
 }
 
+/// Rakit URL dengan kredensial eksplisit (dipakai untuk uji koneksi).
+pub fn compose_url(clean_url: &str, username: &str, password: &str) -> String {
+    let Some(scheme_end) = clean_url.find("://") else {
+        return clean_url.to_string();
+    };
+    let auth = if password.is_empty() {
+        username.to_string()
+    } else {
+        format!("{username}:{password}")
+    };
+    format!(
+        "{}{}@{}",
+        &clean_url[..scheme_end + 3],
+        auth,
+        &clean_url[scheme_end + 3..]
+    )
+}
+
+/// Kredensial tersimpan (didekripsi) dari satu kamera.
+pub fn stored_credentials(encrypted: Option<&str>, key: &[u8]) -> Option<(String, String)> {
+    let enc = encrypted.filter(|v| !v.is_empty())?;
+    let json = crypto::decrypt_data(enc, key).ok()?;
+    let creds: Credentials = serde_json::from_str(&json).ok()?;
+    Some((creds.username, creds.password))
+}
+
 /// Rakit URL siap pakai untuk pipeline (dengan kredensial kalau ada).
 pub fn build_url(camera: &Camera, key: &[u8]) -> String {
     let Some(enc) = camera.rtsp_auth_enc.as_deref().filter(|v| !v.is_empty()) else {

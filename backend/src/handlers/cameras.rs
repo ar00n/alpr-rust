@@ -141,11 +141,33 @@ pub async fn create_camera(
 ) -> Result<Json<CameraResponse>, AppError> {
     validate_payload(&payload)?;
 
-    validate_rtsp_url(payload.rtsp_url.clone(), 5)
-        .await
-        .map_err(AppError::bad_request)?;
-
     let (clean_url, auth_enc) = prepare_payload(&payload, &state.encryption_key)?;
+
+    // Uji koneksi HARUS memakai URL lengkap dengan kredensial; tanpa itu kamera
+    // membalas 401 dan simpan ikut gagal walau konfigurasi benar.
+    let test_url = match payload
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(user) => crate::camera_auth::compose_url(
+            &clean_url,
+            user,
+            payload.password.as_deref().unwrap_or_default(),
+        ),
+        None => {
+            let (_, from_url) = crate::camera_auth::split_credentials(payload.rtsp_url.trim());
+            match from_url {
+                Some(creds) => crate::camera_auth::compose_url(&clean_url, &creds.username, &creds.password),
+                None => clean_url.clone(),
+            }
+        }
+    };
+
+    validate_rtsp_url(test_url, 5)
+        .await
+        .map_err(|e| AppError::bad_request(format!("Uji koneksi RTSP gagal: {e}")))?;
 
     let camera = sqlx::query_as::<_, Camera>(
         r#"
@@ -196,11 +218,49 @@ pub async fn update_camera(
 ) -> Result<Json<CameraResponse>, AppError> {
     validate_payload(&payload)?;
 
-    validate_rtsp_url(payload.rtsp_url.clone(), 5)
-        .await
-        .map_err(AppError::bad_request)?;
+    // Kredensial lama dipakai bila form tidak mengirim ulang (mis. hanya ubah ROI).
+    let existing: Option<Camera> = sqlx::query_as::<_, Camera>(
+        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom FROM cameras WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let existing = existing.ok_or_else(|| AppError::not_found(format!("Kamera {} tidak ditemukan", id)))?;
 
     let (clean_url, auth_enc) = prepare_payload(&payload, &state.encryption_key)?;
+
+    // Uji koneksi memakai kredensial dari payload, atau dari yang tersimpan.
+    let creds_from_payload = payload
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|user| (user.to_string(), payload.password.clone().unwrap_or_default()));
+
+    let creds = creds_from_payload.or_else(|| {
+        crate::camera_auth::stored_credentials(
+            existing.rtsp_auth_enc.as_deref(),
+            &state.encryption_key,
+        )
+    });
+
+    let test_url = match creds {
+        Some((user, pass)) => crate::camera_auth::compose_url(&clean_url, &user, &pass),
+        None => clean_url.clone(),
+    };
+
+    validate_rtsp_url(test_url, 5)
+        .await
+        .map_err(|e| AppError::bad_request(format!("Uji koneksi RTSP gagal: {e}")))?;
+
+    // Kalau form tidak mengirim kredensial baru, pertahankan yang lama.
+    let auth_enc = if auth_enc.is_none() {
+        existing.rtsp_auth_enc.clone()
+    } else {
+        auth_enc
+    };
 
     let camera = sqlx::query_as::<_, Camera>(
         r#"
