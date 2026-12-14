@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false # If one build fails, allow the other to finish
       matrix:
-        component: [backend, frontend]
+        component: [backend, frontend, alpr-ocr]
 
     steps:
       - name: Checkout repository
