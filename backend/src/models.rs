@@ -51,6 +51,8 @@ pub struct Camera {
     /// Kredensial RTSP terenkripsi (JSON {"username","password"}). Tidak dikirim ke klien.
     #[serde(skip)]
     pub rtsp_auth_enc: Option<String>,
+    /// Tampilkan area ROI saja (zoom) untuk kamera ini di layar kios.
+    pub display_zoom: bool,
 }
 
 /// Area analisis dalam fraksi 0..1 dari ukuran frame.
@@ -130,6 +132,9 @@ pub struct CameraPayload {
     pub username: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
+    /// Zoom area ROI kamera ini di layar kios.
+    #[serde(default)]
+    pub display_zoom: bool,
 }
 
 fn default_fps() -> u32 {
@@ -313,8 +318,6 @@ mod roi_tests {
 
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct DisplayConfig {
-    /// Tampilkan area ROI saja (zoom) di layar kios.
-    pub zoom: bool,
-    /// Tampilkan kotak ROI di atas video.
+    /// Tampilkan kotak ROI di atas video (zoom diatur per kamera).
     pub show_roi: bool,
 }

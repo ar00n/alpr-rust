@@ -13,6 +13,8 @@ export interface Camera {
   roi?: string | null;
   /** Umur frame terakhir (detik). null kalau kamera tidak berjalan. */
   last_frame_age_secs?: number | null;
+  /** Tampilkan zoom area ROI kamera ini di layar kios. */
+  display_zoom?: boolean;
 }
 
 export interface CameraPayload {
@@ -21,6 +23,7 @@ export interface CameraPayload {
   fps: number;
   enabled: boolean;
   roi?: string | null;
+  display_zoom?: boolean;
 }
 
 export const camerasApi = {

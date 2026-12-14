@@ -91,7 +91,7 @@ pub async fn list_cameras(
     Extension(user): Extension<User>,
 ) -> Result<Json<Vec<CameraResponse>>, AppError> {
     let cameras = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc FROM cameras ORDER BY id",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
     )
     .fetch_all(&state.db)
     .await
@@ -142,9 +142,9 @@ pub async fn create_camera(
 
     let camera = sqlx::query_as::<_, Camera>(
         r#"
-        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, rtsp_auth_enc)
-        VALUES (?, ?, ?, ?, ?, ?)
-        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc
+        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom
         "#,
     )
     .bind(payload.name.trim())
@@ -153,6 +153,7 @@ pub async fn create_camera(
     .bind(payload.enabled)
     .bind(&payload.roi)
     .bind(&auth_enc)
+    .bind(payload.display_zoom)
     .fetch_one(&state.db)
     .await
     .map_err(|e| AppError::internal(e.to_string()))?;
@@ -197,9 +198,9 @@ pub async fn update_camera(
     let camera = sqlx::query_as::<_, Camera>(
         r#"
         UPDATE cameras
-        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, rtsp_auth_enc = ?
+        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, rtsp_auth_enc = ?, display_zoom = ?
         WHERE id = ?
-        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc
+        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom
         "#,
     )
     .bind(payload.name.trim())
@@ -208,6 +209,7 @@ pub async fn update_camera(
     .bind(payload.enabled)
     .bind(&payload.roi)
     .bind(&auth_enc)
+    .bind(payload.display_zoom)
     .bind(id)
     .fetch_optional(&state.db)
     .await

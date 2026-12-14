@@ -11,7 +11,7 @@ import { camerasApi, cameraKeys, useCameras, type Camera as CameraModel } from '
 import RoiPicker from './RoiPicker';
 import { getErrorMessage } from '@/src/main';
 
-const emptyForm = { name: '', rtsp_url: '', fps: 1, enabled: true, roi: '' };
+const emptyForm = { name: '', rtsp_url: '', fps: 1, enabled: true, roi: '', display_zoom: false };
 
 const ROI_PRESETS: { label: string; value: string }[] = [
   { label: 'Penuh', value: '' },
@@ -63,6 +63,7 @@ export default function CamerasSettings() {
       fps: camera.fps,
       enabled: camera.enabled,
       roi: camera.roi ?? '',
+      display_zoom: Boolean(camera.display_zoom),
     });
     setError(null);
     setSuccess(null);
@@ -132,6 +133,11 @@ export default function CamerasSettings() {
                     {camera.roi && (
                       <Badge variant="outline" className="text-[10px]">
                         ROI {camera.roi}
+                      </Badge>
+                    )}
+                    {camera.display_zoom && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        zoom kios
                       </Badge>
                     )}
                   </p>
@@ -248,6 +254,22 @@ export default function CamerasSettings() {
               <li>Kosongkan (tombol “Reset (penuh)”) untuk menganalisis seluruh frame.</li>
             </ul>
           </div>
+
+          <label className="flex items-start gap-2 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={form.display_zoom}
+              onChange={(e) => setForm({ ...form, display_zoom: e.target.checked })}
+            />
+            <span>
+              <span className="font-medium text-foreground">Zoom area ROI di layar kios</span>
+              <span className="block text-xs">
+                Layar <code>/display</code> hanya menampilkan area ROI kamera ini (diperbesar).
+                Tiap kamera bisa berbeda.
+              </span>
+            </span>
+          </label>
 
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
             <input

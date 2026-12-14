@@ -199,13 +199,14 @@ export default function Display() {
     enabled: Boolean(token) || Boolean(displayKey),
     staleTime: 30_000,
     queryFn: () =>
-      AXIOS_INSTANCE.get<{ zoom: boolean; show_roi: boolean }>('/api/display-config').then(
+      AXIOS_INSTANCE.get<{ show_roi: boolean }>('/api/display-config').then(
         (r) => r.data,
       ),
   });
 
   const showRoi = roiParam === '1' || (roiParam === null && Boolean(displayConfig?.show_roi));
-  const zoom = zoomParam === '1' || (zoomParam === null && Boolean(displayConfig?.zoom));
+  // Zoom diatur per kamera; ?zoom=1 memaksa zoom untuk semua (debug).
+  const forceZoom = zoomParam === '1';
 
   // Kios bisa dibuka dengan display key (read-only, tanpa akun):
   //   /display?key=xxxx   atau   /display?token=<JWT>
@@ -305,7 +306,7 @@ export default function Display() {
               camera={camera}
               plates={byCamera.get(camera.id) ?? []}
               showRoi={showRoi}
-              zoom={zoom}
+              zoom={forceZoom || Boolean(camera.display_zoom)}
             />
           ))}
         </div>

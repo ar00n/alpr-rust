@@ -36,13 +36,13 @@ export default function DisplayKeySettings() {
   const { data: config } = useQuery({
     queryKey: CONFIG_KEY,
     queryFn: () =>
-      AXIOS_INSTANCE.get<{ zoom: boolean; show_roi: boolean }>('/api/display-config').then(
+      AXIOS_INSTANCE.get<{ show_roi: boolean }>('/api/display-config').then(
         (r) => r.data,
       ),
   });
 
   const saveConfig = useMutation({
-    mutationFn: (payload: { zoom: boolean; show_roi: boolean }) =>
+    mutationFn: (payload: { show_roi: boolean }) =>
       AXIOS_INSTANCE.put('/api/settings/display-config', payload).then((r) => r.data),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: CONFIG_KEY }),
   });
@@ -115,28 +115,16 @@ export default function DisplayKeySettings() {
         )}
         <div className="space-y-2 rounded-md border p-3">
           <p className="text-sm font-medium">Mode tampilan</p>
-          <label className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="mt-0.5 h-4 w-4"
-              checked={Boolean(config?.zoom)}
-              disabled={!config || saveConfig.isPending}
-              onChange={(e) => saveConfig.mutate({ zoom: e.target.checked, show_roi: Boolean(config?.show_roi) })}
-            />
-            <span>
-              <span className="font-medium">Zoom ke area ROI</span>
-              <span className="block text-xs text-muted-foreground">
-                Layar menampilkan area ROI saja (diperbesar). Tanpa ini, seluruh frame ditampilkan.
-              </span>
-            </span>
-          </label>
+          <p className="text-xs text-muted-foreground">
+            Zoom area ROI diatur <b>per kamera</b> (Settings → Kamera → Edit).
+          </p>
           <label className="flex items-start gap-2 text-sm">
             <input
               type="checkbox"
               className="mt-0.5 h-4 w-4"
               checked={Boolean(config?.show_roi)}
               disabled={!config || saveConfig.isPending}
-              onChange={(e) => saveConfig.mutate({ zoom: Boolean(config?.zoom), show_roi: e.target.checked })}
+              onChange={(e) => saveConfig.mutate({ show_roi: e.target.checked })}
             />
             <span>
               <span className="font-medium">Tampilkan kotak ROI</span>

@@ -70,7 +70,6 @@ pub async fn delete_display_key(
     Ok(Json(serde_json::json!({ "status": "revoked" })))
 }
 
-const ZOOM_KEY: &str = "display_zoom";
 const ROI_KEY: &str = "display_roi";
 
 async fn load_flag(state: &AppState, key: &str) -> bool {
@@ -112,7 +111,6 @@ pub async fn get_display_config(
     State(state): State<AppState>,
 ) -> Result<Json<DisplayConfig>, AppError> {
     Ok(Json(DisplayConfig {
-        zoom: load_flag(&state, ZOOM_KEY).await,
         show_roi: load_flag(&state, ROI_KEY).await,
     }))
 }
@@ -134,7 +132,6 @@ pub async fn update_display_config(
     Extension(_user): Extension<User>,
     Json(payload): Json<DisplayConfig>,
 ) -> Result<Json<DisplayConfig>, AppError> {
-    store_flag(&state, ZOOM_KEY, payload.zoom).await?;
     store_flag(&state, ROI_KEY, payload.show_roi).await?;
 
     Ok(Json(payload))
