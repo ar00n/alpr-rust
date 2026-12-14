@@ -37,6 +37,10 @@ export function LoginModal() {
       try {
         const res = await loginUser(value)
         setCredentials(res.token, value.username)
+        localStorage.setItem(
+          'must_change_password',
+          String(Boolean((res as { must_change_password?: boolean }).must_change_password)),
+        )
         queryClient.invalidateQueries()
       } catch (err) {
         console.error("Login failed:", err)

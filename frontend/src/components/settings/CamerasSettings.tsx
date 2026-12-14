@@ -1,0 +1,288 @@
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Camera, Loader2, Trash2, Plus, AlertCircle, CheckCircle2, Video } from 'lucide-react';
+
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { camerasApi, cameraKeys, useCameras, type Camera as CameraModel } from '@/lib/cameras';
+import RoiPicker from './RoiPicker';
+import { getErrorMessage } from '@/src/main';
+
+const emptyForm = { name: '', rtsp_url: '', fps: 1, enabled: true, roi: '' };
+
+const ROI_PRESETS: { label: string; value: string }[] = [
+  { label: 'Penuh', value: '' },
+  { label: 'Tengah 2×', value: '25,25,75,75' },
+  { label: 'Jalur bawah', value: '20,45,80,95' },
+  { label: 'Kiri', value: '0,20,60,95' },
+  { label: 'Kanan', value: '40,20,100,95' },
+];
+
+export default function CamerasSettings() {
+  const queryClient = useQueryClient();
+  const { data: cameras, isLoading } = useCameras();
+
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [form, setForm] = useState({ ...emptyForm });
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: cameraKeys.list });
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      editingId === null
+        ? camerasApi.create(form)
+        : camerasApi.update(editingId, form),
+    onSuccess: () => {
+      invalidate();
+      setSuccess(editingId === null ? 'Kamera ditambahkan.' : 'Kamera diperbarui.');
+      setEditingId(null);
+      setForm({ ...emptyForm });
+    },
+    onError: (err) => setError(getErrorMessage(err)),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => camerasApi.remove(id),
+    onSuccess: () => {
+      invalidate();
+      setSuccess('Kamera dihapus.');
+    },
+    onError: (err) => setError(getErrorMessage(err)),
+  });
+
+  const startEdit = (camera: CameraModel) => {
+    setEditingId(camera.id);
+    setForm({
+      name: camera.name,
+      rtsp_url: camera.rtsp_url,
+      fps: camera.fps,
+      enabled: camera.enabled,
+      roi: camera.roi ?? '',
+    });
+    setError(null);
+    setSuccess(null);
+  };
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+
+    if (!form.name.trim()) {
+      setError('Nama kamera wajib diisi');
+      return;
+    }
+    if (!form.rtsp_url.startsWith('rtsp://') && !form.rtsp_url.startsWith('rtsps://')) {
+      setError('URL harus diawali rtsp:// atau rtsps://');
+      return;
+    }
+    saveMutation.mutate();
+  };
+
+  return (
+    <Card className="w-full min-w-full h-fit">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Camera size={18} />
+          Kamera (RTSP)
+        </CardTitle>
+        <CardDescription>
+          Satu baris per kamera. FPS 1 per kamera cukup untuk 4–6 stream di CPU.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {error && (
+          <div className="flex items-start gap-2.5 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <p className="opacity-90">{error}</p>
+          </div>
+        )}
+        {success && (
+          <div className="flex items-start gap-2.5 rounded-md border border-emerald-500/50 bg-emerald-500/10 p-3 text-xs text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            <p className="opacity-90">{success}</p>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          {isLoading ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Memuat kamera...
+            </div>
+          ) : cameras && cameras.length > 0 ? (
+            cameras.map((camera) => (
+              <div
+                key={camera.id}
+                className="flex flex-col gap-2 rounded-md border p-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <p className="flex items-center gap-2 font-medium">
+                    <span className="truncate">{camera.name}</span>
+                    <Badge variant={camera.running ? 'default' : 'secondary'} className="text-[10px]">
+                      {camera.running ? 'Aktif' : 'Mati'}
+                    </Badge>
+                    <Badge variant="outline" className="text-[10px]">
+                      {camera.fps} fps
+                    </Badge>
+                    {camera.roi && (
+                      <Badge variant="outline" className="text-[10px]">
+                        ROI {camera.roi}
+                      </Badge>
+                    )}
+                  </p>
+                  <p className="truncate text-xs text-muted-foreground">{camera.rtsp_url}</p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <Button variant="outline" size="sm" onClick={() => startEdit(camera)}>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-destructive"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => deleteMutation.mutate(camera.id)}
+                  >
+                    <Trash2 size={14} />
+                  </Button>
+                </div>
+              </div>
+            ))
+          ) : (
+            <p className="text-sm text-muted-foreground">Belum ada kamera.</p>
+          )}
+        </div>
+
+        <form onSubmit={submit} className="space-y-3 border-t pt-4">
+          <p className="text-sm font-medium">
+            {editingId === null ? 'Tambah kamera' : `Ubah kamera #${editingId}`}
+          </p>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="camName">Nama</Label>
+              <Input
+                id="camName"
+                value={form.name}
+                placeholder="Timbangan OUT"
+                autoComplete="off"
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="camFps">FPS (1–30)</Label>
+              <Input
+                id="camFps"
+                type="number"
+                min={1}
+                max={30}
+                value={form.fps}
+                onChange={(e) => setForm({ ...form, fps: Number(e.target.value) || 1 })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="camUrl">RTSP URL</Label>
+            <div className="relative">
+              <Video className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                id="camUrl"
+                className="pl-9"
+                value={form.rtsp_url}
+                placeholder="rtsp://192.168.1.100:554/stream"
+                autoComplete="off"
+                onChange={(e) => setForm({ ...form, rtsp_url: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="camRoi">ROI (Region of Interest) — area yang dianalisis</Label>
+            {editingId !== null && (
+              <RoiPicker
+                cameraId={editingId}
+                value={form.roi}
+                onChange={(roi) => setForm({ ...form, roi })}
+              />
+            )}
+            <Input
+              id="camRoi"
+              value={form.roi}
+              placeholder="kosong = seluruh frame · format: kiri,atas,kanan,bawah (persen), mis. 20,45,80,95"
+              autoComplete="off"
+              onChange={(e) => setForm({ ...form, roi: e.target.value })}
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {ROI_PRESETS.map((preset) => (
+                <Button
+                  key={preset.label}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => setForm({ ...form, roi: preset.value })}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+            </div>
+            <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+              <li>
+                Hanya isi kotak yang dikirim ke detektor. <b>Di luar kotak diabaikan</b> — tidak
+                dideteksi dan tidak dicatat di History.
+              </li>
+              <li>
+                Efeknya <i>zoom digital</i>: plat dapat ±1.7–2.5× piksel lebih banyak di input
+                model, dan gangguan luar area (kerucut, jendela, spanduk) tidak ikut dinilai.
+              </li>
+              <li>
+                Tidak menambah detail/ketajaman — plat tetap harus <b>utuh di dalam kotak</b> dan
+                minimal ±25 px tinggi.
+              </li>
+              <li>Kosongkan (tombol “Reset (penuh)”) untuk menganalisis seluruh frame.</li>
+            </ul>
+          </div>
+
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={form.enabled}
+              onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+              className="h-4 w-4"
+            />
+            Aktifkan stream (inferensi hanya jalan untuk kamera aktif)
+          </label>
+
+          <div className="flex gap-2">
+            <Button type="submit" className="gap-2" disabled={saveMutation.isPending}>
+              {saveMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus size={16} />
+              )}
+              {editingId === null ? 'Tambah & Uji Koneksi' : 'Simpan Perubahan'}
+            </Button>
+            {editingId !== null && (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setEditingId(null);
+                  setForm({ ...emptyForm });
+                }}
+              >
+                Batal
+              </Button>
+            )}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}

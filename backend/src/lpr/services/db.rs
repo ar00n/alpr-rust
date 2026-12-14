@@ -1,36 +1,46 @@
 use crate::models::{PlateEvent, PlateRead};
-use chrono::{DateTime, Utc};
 use sqlx::{Pool, Sqlite};
 
 pub async fn log_read(
     event: &PlateEvent,
     snapshot_path: Option<String>,
+    crop_path: Option<String>,
     db: &Pool<Sqlite>,
 ) -> Option<PlateRead> {
-    let result = sqlx::query_as!(
-        PlateRead,
+    let result = sqlx::query_as::<_, PlateRead>(
         r#"
-        INSERT INTO plate_reads (plate, confidence, snapshot_image, was_allowed)
-        WITH input(plate, confidence, snapshot_image) AS (
-            VALUES (?, ?, ?)
+        INSERT INTO plate_reads
+            (plate, confidence, snapshot_image, camera_id, was_allowed, plate_raw, plate_crop, raw_scores)
+        WITH input(plate, confidence, snapshot_image, camera_id, plate_raw, plate_crop, raw_scores) AS (
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         )
         SELECT 
             plate, 
             confidence, 
             snapshot_image,
+            camera_id,
+            plate_raw,
+            plate_crop,
+            raw_scores,
             EXISTS (
                 SELECT 1 
                 FROM allow_list 
                 WHERE allow_list.plate = input.plate 
+                AND enabled = 1
                 AND (expiry_date IS NULL OR expiry_date > CURRENT_TIMESTAMP)
             ) AS was_allowed
         FROM input
-        RETURNING id, plate, confidence, snapshot_image, timestamp AS "timestamp: DateTime<Utc>", was_allowed;
+        RETURNING id, plate, confidence, snapshot_image, timestamp, was_allowed, camera_id,
+                  plate_raw, plate_crop, is_correct, corrected_plate, verified_at, raw_scores;
         "#,
-        &event.plate,
-        event.confidence,
-        snapshot_path
     )
+    .bind(&event.plate)
+    .bind(event.confidence as f64)
+    .bind(snapshot_path)
+    .bind(event.camera_id)
+    .bind(&event.raw_text)
+    .bind(crop_path)
+    .bind(serde_json::to_string(&event.raw_scores).unwrap_or_else(|_| "[]".to_string()))
     .fetch_one(db)
     .await;
 

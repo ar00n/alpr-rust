@@ -1,6 +1,7 @@
 import { useAuthStore } from "../store/useAuthStore";
 import EngineSettings from "./settings/EngineSettings";
-import RtspSettings from "./settings/RtspSettings";
+import CamerasSettings from "./settings/CamerasSettings";
+import DisplayKeySettings from "./settings/DisplayKeySettings";
 import StorageSettings from "./settings/StorageSettings";
 import UserManagement from "./settings/UserManagement";
 
@@ -19,8 +20,9 @@ export default function Settings() {
     <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full min-w-full">
       {/* Left Column Stack */}
       <div className="space-y-6">
-        <RtspSettings />
+        <CamerasSettings />
         <StorageSettings />
+        <DisplayKeySettings />
         <EngineSettings />
       </div>
 

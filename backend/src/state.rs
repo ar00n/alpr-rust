@@ -1,7 +1,12 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
 use jsonwebtoken::{DecodingKey, EncodingKey, Header};
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, watch};
 
+use crate::cameras::CameraSupervisor;
 use crate::models::{PipelineConfig, PlateRead};
 
 #[derive(Clone)]
@@ -15,8 +20,10 @@ pub struct JWT {
 pub struct AppState {
     pub db: SqlitePool,
     pub plate_tx: broadcast::Sender<PlateRead>,
-    pub rtsp_tx: broadcast::Sender<Option<axum::body::Bytes>>,
     pub pipeline_config_tx: watch::Sender<PipelineConfig>,
+    pub cameras: Arc<CameraSupervisor>,
+    /// Throttle login: username -> (jumlah percobaan gagal, waktu percobaan pertama).
+    pub login_attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
     pub jwt: JWT,
     pub encryption_key: Vec<u8>,
 }

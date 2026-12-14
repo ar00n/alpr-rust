@@ -3,13 +3,28 @@ use gstreamer::prelude::*;
 use gstreamer_app::AppSink;
 use gstreamer_pbutils::Discoverer;
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
     Arc,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::time::Duration;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::models::{PipelineConfig, VideoFrame};
+use crate::models::{CameraConfig, Roi, VideoFrame};
+
+/// Sembunyikan user:password pada URL sebelum masuk log.
+fn redact_url(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(mut parsed) => {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("***");
+                let _ = parsed.set_password(Some("***"));
+            }
+            parsed.to_string()
+        }
+        Err(_) => "<url tidak valid>".to_string(),
+    }
+}
 
 pub async fn validate_rtsp_url(url: String, timeout_secs: u64) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
@@ -27,35 +42,32 @@ pub async fn validate_rtsp_url(url: String, timeout_secs: u64) -> Result<(), Str
     .map_err(|e| format!("Task joined failed: {}", e))?
 }
 
+/// Satu task per kamera: RTSP -> decode -> videorate -> 2 appsink.
+/// Frame JPEG dikirim ke `jpeg_tx` (live view), frame RGB ke `frame_tx` (antrean
+/// inferensi bersama semua kamera).
 pub async fn start_rtsp_ingest(
-    tx: broadcast::Sender<Option<axum::body::Bytes>>,
-    pipeline_tx: watch::Sender<Option<VideoFrame>>,
-    mut config_rx: watch::Receiver<PipelineConfig>,
+    camera_id: i64,
+    jpeg_tx: broadcast::Sender<Option<axum::body::Bytes>>,
+    frame_tx: mpsc::Sender<(i64, Option<Roi>, VideoFrame)>,
+    mut config_rx: watch::Receiver<CameraConfig>,
     mut shutdown_rx: broadcast::Receiver<()>,
+    last_frame: Arc<AtomicU64>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     gstreamer::init()?;
 
     loop {
-        let rtsp_url = loop {
-            if let Some(url) = config_rx.borrow().rtsp_url.clone() {
-                break url;
-            }
-
-            tokio::select! {
-                _ = shutdown_rx.recv() => {
-                    tracing::info!("RTSP ingest shutting down...");
-                    let _ = pipeline_tx.send(None);
-                    return Ok(());
-                }
-                res = config_rx.changed() => {
-                    if res.is_err() { return Ok(()); }
-                }
-            }
+        let (rtsp_url, fps) = {
+            let config = config_rx.borrow();
+            (config.rtsp_url.clone(), config.fps)
         };
 
-        tracing::info!("Starting/Restarting GStreamer pipeline for {}", rtsp_url);
+        tracing::info!(
+            "[CAM {}] Starting GStreamer pipeline for {}",
+            camera_id,
+            redact_url(&rtsp_url)
+        );
 
-        let current_fps = Arc::new(AtomicU32::new(config_rx.borrow().fps));
+        let current_fps = Arc::new(AtomicU32::new(fps));
 
         let pipeline_str = format!(
             "rtspsrc location={} latency=100 ! decodebin ! videorate name=rate_limiter drop-only=true ! tee name=t \
@@ -67,8 +79,8 @@ pub async fn start_rtsp_ingest(
         let pipeline = match gstreamer::parse::launch(&pipeline_str) {
             Ok(p) => p.downcast::<gstreamer::Pipeline>().unwrap(),
             Err(e) => {
-                tracing::error!("Failed to launch pipeline: {}. Retrying in 1s...", e);
-                let _ = pipeline_tx.send(None);
+                tracing::error!("[CAM {}] Failed to launch pipeline: {}. Retrying in 1s...", camera_id, e);
+                let _ = jpeg_tx.send(None);
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
                     _ = shutdown_rx.recv() => return Ok(()),
@@ -77,18 +89,13 @@ pub async fn start_rtsp_ingest(
         };
 
         let rate_limiter = pipeline.by_name("rate_limiter").unwrap();
-
-        // Clamp fps to a minimum of 1 to prevent GLib panics
-        rate_limiter.set_property(
-            "max-rate",
-            current_fps.load(Ordering::Relaxed).max(1) as i32,
-        );
+        rate_limiter.set_property("max-rate", current_fps.load(Ordering::Relaxed).max(1) as i32);
 
         let browser_sink = pipeline.by_name("browser_sink").unwrap();
         let browser_appsink = browser_sink.downcast::<AppSink>().unwrap();
 
-        let tx_clone = tx.clone();
-        let fps_browser = current_fps.clone(); // Lock-free clone
+        let jpeg_tx_clone = jpeg_tx.clone();
+        let fps_browser = current_fps.clone();
 
         browser_appsink.set_callbacks(
             gstreamer_app::AppSinkCallbacks::builder()
@@ -107,7 +114,7 @@ pub async fn start_rtsp_ingest(
                         .map_err(|_| gstreamer::FlowError::Error)?;
 
                     let bytes = axum::body::Bytes::copy_from_slice(map.as_slice());
-                    let _ = tx_clone.send(Some(bytes));
+                    let _ = jpeg_tx_clone.send(Some(bytes));
 
                     Ok(gstreamer::FlowSuccess::Ok)
                 })
@@ -118,7 +125,9 @@ pub async fn start_rtsp_ingest(
         let rust_appsink = rust_sink.downcast::<AppSink>().unwrap();
 
         let fps_rust = current_fps.clone();
-        let pipeline_tx_clone = pipeline_tx.clone();
+        let frame_tx_clone = frame_tx.clone();
+        let roi = config_rx.borrow().roi;
+        let last_frame_cb = last_frame.clone();
 
         let mut cached_caps: Option<(gstreamer::Caps, u32, u32)> = None;
 
@@ -173,7 +182,18 @@ pub async fn start_rtsp_ingest(
                         height,
                     };
 
-                    let _ = pipeline_tx_clone.send(Some(frame));
+                    crate::metrics::bump(&crate::metrics::FRAMES_IN);
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    last_frame_cb.store(now, Ordering::Relaxed);
+
+                    // Antrean penuh = detektor masih sibuk. Frame dibuang, bukan menumpuk:
+                    // frame terbaru selalu lebih berguna untuk plat yang bergerak.
+                    if frame_tx_clone.try_send((camera_id, roi, frame)).is_err() {
+                        crate::metrics::bump(&crate::metrics::FRAMES_DROPPED);
+                    }
 
                     Ok(gstreamer::FlowSuccess::Ok)
                 })
@@ -181,8 +201,8 @@ pub async fn start_rtsp_ingest(
         );
 
         if let Err(err) = pipeline.set_state(gstreamer::State::Playing) {
-            tracing::error!("Failed to set pipeline to Playing: {}. Retrying...", err);
-            stop_pipeline(&pipeline, &pipeline_tx);
+            tracing::error!("[CAM {}] Failed to set pipeline to Playing: {}. Retrying...", camera_id, err);
+            stop_pipeline(&pipeline, &jpeg_tx);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
                 _ = shutdown_rx.recv() => return Ok(()),
@@ -198,11 +218,11 @@ pub async fn start_rtsp_ingest(
                     let Some(msg) = msg else { break };
                     match msg.view() {
                         gstreamer::MessageView::Error(err) => {
-                            tracing::error!("GStreamer error: {} ({:?})", err.error(), err.debug());
+                            tracing::error!("[CAM {}] GStreamer error: {} ({:?})", camera_id, err.error(), err.debug());
                             break;
                         }
                         gstreamer::MessageView::Eos(..) => {
-                            tracing::info!("GStreamer End of Stream");
+                            tracing::info!("[CAM {}] GStreamer End of Stream", camera_id);
                             break;
                         }
                         _ => (),
@@ -210,33 +230,42 @@ pub async fn start_rtsp_ingest(
                 }
 
                 res = config_rx.changed() => {
-                    if res.is_err() { break; }
+                    if res.is_err() {
+                        // Sender di-drop (kamera dihapus/di-nonaktifkan): hentikan task.
+                        stop_pipeline(&pipeline, &jpeg_tx);
+                        return Ok(());
+                    }
+
                     let config = config_rx.borrow();
 
-                    if config.rtsp_url != Some(rtsp_url.clone()) {
-                        tracing::info!("RTSP URL changed. Signalling pipeline restart...");
+                    if config.rtsp_url != rtsp_url {
+                        tracing::info!("[CAM {}] RTSP URL changed. Restarting pipeline...", camera_id);
                         break;
                     }
 
-                    let previous_fps = current_fps.load(Ordering::Relaxed);
-                    if config.fps != previous_fps {
-                        tracing::info!("Updating GStreamer FPS limit to: {}", config.fps);
+                    if config.fps != current_fps.load(Ordering::Relaxed) {
+                        tracing::info!("[CAM {}] Updating FPS limit to {}", camera_id, config.fps);
                         rate_limiter.set_property("max-rate", config.fps.max(1) as i32);
                         current_fps.store(config.fps, Ordering::Relaxed);
+                    }
+
+                    if config.roi != roi {
+                        tracing::info!("[CAM {}] ROI berubah, restart pipeline", camera_id);
+                        break;
                     }
                 }
 
                 _ = shutdown_rx.recv() => {
-                    tracing::info!("🛑 RTSP ingest received shutdown signal. Stopping pipeline...");
-                    let _ = tx.send(None);
-                    stop_pipeline(&pipeline, &pipeline_tx);
+                    tracing::info!("[CAM {}] Shutdown signal received. Stopping pipeline...", camera_id);
+                    let _ = jpeg_tx.send(None);
+                    stop_pipeline(&pipeline, &jpeg_tx);
                     return Ok(());
                 }
             }
         }
 
-        tracing::warn!("Stream ended/failed or config changed. Cleaning up...");
-        stop_pipeline(&pipeline, &pipeline_tx);
+        tracing::warn!("[CAM {}] Stream ended/failed or config changed. Cleaning up...", camera_id);
+        stop_pipeline(&pipeline, &jpeg_tx);
 
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
@@ -245,7 +274,10 @@ pub async fn start_rtsp_ingest(
     }
 }
 
-fn stop_pipeline(pipeline: &gstreamer::Pipeline, pipeline_tx: &watch::Sender<Option<VideoFrame>>) {
+fn stop_pipeline(
+    pipeline: &gstreamer::Pipeline,
+    jpeg_tx: &broadcast::Sender<Option<axum::body::Bytes>>,
+) {
     if let Some(browser_sink) = pipeline.by_name("browser_sink") {
         if let Ok(browser_appsink) = browser_sink.downcast::<AppSink>() {
             browser_appsink.set_callbacks(gstreamer_app::AppSinkCallbacks::builder().build());
@@ -258,5 +290,5 @@ fn stop_pipeline(pipeline: &gstreamer::Pipeline, pipeline_tx: &watch::Sender<Opt
     }
 
     let _ = pipeline.set_state(gstreamer::State::Null);
-    let _ = pipeline_tx.send(None);
+    let _ = jpeg_tx.send(None);
 }

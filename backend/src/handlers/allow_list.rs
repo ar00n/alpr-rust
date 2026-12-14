@@ -13,20 +13,13 @@ use crate::{
 };
 
 fn validate_and_sanitize_plate(plate: &str) -> Result<String, AppError> {
-    let sanitized: String = plate.chars().filter(|c| !c.is_whitespace()).collect();
-    let sanitized = sanitized.to_uppercase();
-
-    if sanitized.is_empty() {
-        return Err(AppError::bad_request("License plate cannot be empty"));
-    }
-
-    if !sanitized.chars().all(|c| c.is_alphanumeric() || c == '-') {
-        return Err(AppError::bad_request(
-            "License plate contains invalid symbols. Only alphanumeric characters and hyphens are allowed.",
-        ));
-    }
-
-    Ok(sanitized)
+    // Bentuk kanonik yang sama dengan hasil OCR: tanpa pemisah, uppercase,
+    // pola plat RI (1-2 huruf + 1-4 angka + 1-3 huruf).
+    crate::lpr::plate::normalize_plate(plate).ok_or_else(|| {
+        AppError::bad_request(
+            "Plat tidak valid. Format Indonesia: 1-2 huruf, 1-4 angka, 1-3 huruf (contoh: B 1234 XYZ).",
+        )
+    })
 }
 
 #[utoipa::path(

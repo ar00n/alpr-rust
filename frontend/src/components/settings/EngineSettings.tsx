@@ -1,12 +1,10 @@
 import { useState, useEffect } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Slider } from '@/components/ui/slider';
-import { 
-  useGetFramerate, 
-  useUpdateFramerate, 
-  getGetFramerateQueryKey,
+import {
   useGetMinConfidence,
   useUpdateMinConfidence,
   getGetMinConfidenceQueryKey
@@ -19,10 +17,18 @@ const getNumericValue = (val: number | readonly number[]): number => {
 export default function EngineSettings() {
   const queryClient = useQueryClient();
   
-  // Framerate State & Hooks
-  const { data: fpsData, isLoading: isLoadingFps } = useGetFramerate();
-  const updateFramerateMutation = useUpdateFramerate();
-  const [framerate, setFramerate] = useState<number>(30);
+  // Saklar trigger gerbang/webhook (darurat)
+  const gateQuery = useQuery({
+    queryKey: ['gate-enabled'],
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ gate_enabled: boolean }>('/api/settings/gate').then((r) => r.data),
+  });
+  const gateMutation = useMutation({
+    mutationFn: (gate_enabled: boolean) =>
+      AXIOS_INSTANCE.put('/api/settings/gate', { gate_enabled }).then((r) => r.data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['gate-enabled'] }),
+  });
+  const gateEnabled = gateQuery.data?.gate_enabled ?? true;
 
   // Min Confidence State & Hooks
   const { data: confidenceData, isLoading: isLoadingConfidence } = useGetMinConfidence();
@@ -30,29 +36,11 @@ export default function EngineSettings() {
   const [minConfidence, setMinConfidence] = useState<number>(0.5);
 
   useEffect(() => {
-    if (fpsData?.framerate !== undefined) {
-      setFramerate(fpsData.framerate);
-    }
-  }, [fpsData?.framerate]);
-
-  useEffect(() => {
     // Note: adjust 'min_confidence' if your generated API uses camelCase (e.g. 'minConfidence')
     if (confidenceData?.min_confidence !== undefined) {
       setMinConfidence(confidenceData.min_confidence);
     }
   }, [confidenceData?.min_confidence]);
-
-  const handleFramerateCommit = (val: number | readonly number[]) => {
-    const newFps = getNumericValue(val);
-    updateFramerateMutation.mutate(
-      { data: { framerate: newFps } },
-      {
-        onSuccess: () => {
-          queryClient.invalidateQueries({ queryKey: getGetFramerateQueryKey() });
-        },
-      }
-    );
-  };
 
   const handleConfidenceCommit = (val: number | readonly number[]) => {
     // Slider gives us 0-100, we convert it back to 0-1 for the API mutation
@@ -74,30 +62,28 @@ export default function EngineSettings() {
         <CardDescription>Configure computational resources.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-8">
-        
-        {/* Framerate Setting */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <Label>Processing Framerate (FPS)</Label>
-            <span className="font-mono bg-slate-100 px-2 py-1 rounded text-sm">
-              {isLoadingFps ? '...' : `${framerate} FPS`}
+
+        {/* Saklar trigger gerbang */}
+        <div className="space-y-2 rounded-md border p-3">
+          <label className="flex items-start gap-2.5 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={gateEnabled}
+              disabled={gateQuery.isLoading || gateMutation.isPending}
+              onChange={(e) => gateMutation.mutate(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Aktifkan trigger gerbang / webhook</span>
+              <span className="block text-xs text-muted-foreground">
+                Matikan sementara: plat tetap dideteksi, disimpan, dan dicek allow list —
+                tapi tidak ada HTTP action yang dipanggil.
+              </span>
             </span>
-          </div>
-          <Slider 
-            value={[framerate]} 
-            onValueChange={(val) => setFramerate(getNumericValue(val))}
-            onValueCommitted={handleFramerateCommit}
-            max={60} 
-            min={1}
-            step={1} 
-            disabled={isLoadingFps || updateFramerateMutation.isPending}
-            className="w-full" 
-          />
-          <p className="text-xs text-muted-foreground">
-            Higher FPS increases detection accuracy but requires more computational power.
-          </p>
+          </label>
         </div>
 
+        
         {/* Min Confidence Setting */}
         <div className="space-y-4">
           <div className="flex items-center justify-between">

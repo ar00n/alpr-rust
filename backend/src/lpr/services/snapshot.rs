@@ -39,6 +39,63 @@ pub async fn save(frame: &VideoFrame, plate: &str, snapshot_dir: &str) -> Option
     .flatten()
 }
 
+/// Simpan crop plat (warna asli, upscale 3x, WebP kualitas tinggi) untuk verifikasi
+/// manusia dan bahan dataset latih. Terpisah dari snapshot full-frame yang q5.
+pub async fn save_crop(
+    frame: &VideoFrame,
+    bbox: (f32, f32, f32, f32),
+    plate: &str,
+    snapshot_dir: &str,
+) -> Option<String> {
+    let width = frame.width;
+    let height = frame.height;
+    let buffer = frame.buffer.clone();
+    let plate_string = plate.to_string();
+    let snapshot_dir = snapshot_dir.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+
+        let (x1, y1, x2, y2) = bbox;
+        let pad = 6.0_f32;
+        let cx1 = (x1 - pad).max(0.0).min(width.saturating_sub(1) as f32) as u32;
+        let cy1 = (y1 - pad).max(0.0).min(height.saturating_sub(1) as f32) as u32;
+        let cx2 = (x2 + pad).max(0.0).min(width.saturating_sub(1) as f32) as u32;
+        let cy2 = (y2 + pad).max(0.0).min(height.saturating_sub(1) as f32) as u32;
+        let cw = cx2.saturating_sub(cx1);
+        let ch = cy2.saturating_sub(cy1);
+        if cw == 0 || ch == 0 {
+            return None;
+        }
+
+        let map = buffer.map_readable().ok()?;
+        let img_buf = ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(
+            width,
+            height,
+            map.as_slice().to_vec(),
+        )?;
+        let dynamic_img = DynamicImage::ImageRgb8(img_buf);
+
+        let crop = dynamic_img
+            .crop_imm(cx1, cy1, cw, ch)
+            .resize(cw * 3, ch * 3, image::imageops::FilterType::Lanczos3);
+
+        let encoder = Encoder::from_image(&crop).ok()?;
+        let encoded_webp = encoder.encode(85.0);
+
+        let filename = format!("{}_{}_crop.webp", plate_string, timestamp);
+        fs::write(format!("{snapshot_dir}/{filename}"), &*encoded_webp).ok()?;
+
+        Some(filename)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// New function to enforce the directory size limit
 pub async fn trim(snapshot_dir: &str, max_mb: u64) {
     if max_mb == 0 {

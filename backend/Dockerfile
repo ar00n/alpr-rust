@@ -100,10 +100,13 @@ RUN mkdir -p /app/data /app/snapshots
 
 ENV DATABASE_URL="sqlite:///app/data/anpr.db?mode=rwc"
 ENV SNAPSHOT_DIR="/app/snapshots"
+ENV BACKUP_DIR="/app/data/backups"
 ENV SERVER_ADDR="0.0.0.0:3000"
 ENV PRIV_KEY_PATH="/app/data/keys/ed_private.pem"
 ENV PUB_KEY_PATH="/app/data/keys/ed_public.pem"
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3     CMD curl -fsS http://127.0.0.1:3000/api/health || exit 1
 
 CMD ["alpr_backend"]

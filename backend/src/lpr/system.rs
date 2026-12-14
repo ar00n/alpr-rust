@@ -9,7 +9,7 @@ use crate::lpr::services::{db, gate, snapshot};
 use crate::models::{PlateEvent, PlateRead, VideoFrame};
 
 pub fn start_lpr_system(
-    mut frame_rx: watch::Receiver<Option<VideoFrame>>,
+    mut frame_rx: mpsc::Receiver<(i64, Option<crate::models::Roi>, VideoFrame)>,
     plate_tx: broadcast::Sender<PlateRead>,
     db_pool: Pool<Sqlite>,
     encryption_key: Vec<u8>,
@@ -26,66 +26,129 @@ pub fn start_lpr_system(
     let config_rx_w1 = config_rx.clone();
 
     tokio::task::spawn_blocking(move || {
-        let mut pipeline = LprPipeline::new(
-            "models/number-plate-yolo26n.onnx",
-            "models/PP-OCRv6_small_rec_onnx.onnx",
-            "models/ppocrv6_dict.txt",
-        )
-        .expect("Failed to initialize ONNX pipeline");
+        // Semua model bisa diganti tanpa build ulang lewat env.
+        let detector_path = std::env::var("PLATE_DETECTOR_MODEL")
+            .unwrap_or_else(|_| "models/number-plate-yolo26n.onnx".to_string());
+        let ocr_model = std::env::var("PLATE_OCR_MODEL")
+            .unwrap_or_else(|_| "models/PP-OCRv6_small_rec_onnx.onnx".to_string());
+        let ocr_dict = std::env::var("PLATE_OCR_DICT")
+            .unwrap_or_else(|_| "models/ppocrv6_dict.txt".to_string());
+        tracing::info!(
+            "[LPR] detektor: {} | OCR: {} | dict: {}",
+            detector_path,
+            ocr_model,
+            ocr_dict
+        );
 
-        let debounce_cache: Cache<String, ()> = Cache::builder()
+        let mut pipeline = LprPipeline::new(&detector_path, &ocr_model, &ocr_dict)
+            .expect("Failed to initialize ONNX pipeline");
+
+        // Voting multi-frame: satu plat harus terbaca identik beberapa kali sebelum
+        // dianggap sah (mengurangi salah-baca yang berujung gerbang terbuka).
+        let min_votes: u32 = std::env::var("PLATE_MIN_VOTES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2)
+            .max(1);
+        let vote_window: u64 = std::env::var("PLATE_VOTE_WINDOW_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5)
+            .max(1);
+        tracing::info!(
+            "[LPR] voting {} bacaan dalam {} detik sebelum dicatat",
+            min_votes,
+            vote_window
+        );
+
+        let votes: Cache<(i64, String), u32> = Cache::builder()
+            .time_to_live(Duration::from_secs(vote_window))
+            .build();
+        // Setelah lolos voting, jangan catat plat yang sama berulang.
+        let debounce_cache: Cache<(i64, String), ()> = Cache::builder()
             .time_to_idle(Duration::from_secs(30))
             .build();
 
         let rt = tokio::runtime::Handle::current();
 
         loop {
-            // Unblock either when frame changes or shutdown signal is received
-            let should_continue = rt.block_on(async {
+            // Satu antrean untuk semua kamera: frame mana pun yang siap, diproses.
+            let next = rt.block_on(async {
                 tokio::select! {
-                    res = frame_rx.changed() => res.is_ok(),
-                    _ = shutdown_rx_w1.recv() => false,
+                    Some(item) = frame_rx.recv() => Some(item),
+                    _ = shutdown_rx_w1.recv() => None,
                 }
             });
 
-            if !should_continue {
+            let Some((camera_id, roi, frame)) = next else {
                 break;
-            }
+            };
 
-            let frame_opt = frame_rx.borrow_and_update().clone();
-            let Some(frame) = frame_opt else { continue };
+            crate::metrics::bump(&crate::metrics::INFERENCES);
 
             let Ok(map) = frame.buffer.map_readable() else {
                 break;
             };
 
-            let results =
-                pipeline.recognize_plate_from_rgb(map.as_slice(), frame.width, frame.height);
+            let results = pipeline.recognize_plate_from_rgb(
+                map.as_slice(),
+                frame.width,
+                frame.height,
+                roi,
+            );
 
             // Drop map to release the buffer lock before sending the frame through channels
             drop(map);
 
             match results {
                 Ok(results) => {
-                    for (plate, confidence) in results {
+                    for candidate in results {
+                        let (plate, confidence) = (candidate.plate, candidate.confidence);
                         if confidence < config_rx_w1.borrow().min_confidence {
                             tracing::debug!(
-                                "⚠️ Low confidence plate read: {} ({:.2})",
+                                "⚠️ Low confidence plate read: {} ({:.2}) from camera {}",
                                 plate,
-                                confidence
+                                confidence,
+                                camera_id
                             );
                             continue;
                         }
 
-                        if debounce_cache.get(&plate).is_some() {
+                        let key = (camera_id, plate.clone());
+                        if debounce_cache.get(&key).is_some() {
                             continue;
                         }
 
-                        debounce_cache.insert(plate.clone(), ());
+                        let seen = votes.get(&key).unwrap_or(0) + 1;
+                        votes.insert(key.clone(), seen);
+                        if seen < min_votes {
+                            tracing::debug!(
+                                "[LPR] {} vote {}/{} (kamera {})",
+                                plate,
+                                seen,
+                                min_votes,
+                                camera_id
+                            );
+                            continue;
+                        }
+
+                        debounce_cache.insert(key, ());
+                        crate::metrics::bump(&crate::metrics::PLATES_LOGGED);
+
+                        let (x1, y1, x2, y2) = (
+                            candidate.bbox.x1,
+                            candidate.bbox.y1,
+                            candidate.bbox.x2,
+                            candidate.bbox.y2,
+                        );
 
                         let event = PlateEvent {
+                            camera_id,
                             plate,
+                            raw_text: candidate.raw,
+                            raw_scores: candidate.raw_scores,
                             confidence,
+                            bbox: (x1, y1, x2, y2),
                             frame: frame.clone(),
                         };
 
@@ -116,33 +179,41 @@ pub fn start_lpr_system(
                     let plate_tx_clone = plate_tx.clone();
                     let snapshot_dir = snapshot_dir.clone();
 
-                    // Fetch latest trim config limit (handles if the config updates on the fly)
-                    let trim_mb = config_rx.borrow().trim_snapshots_mb;
-                    let trim_history_days = config_rx.borrow().trim_history_days;
-
                     // Branch A: Persistence Task
                     tasks.spawn(async move {
                         let snapshot_path = snapshot::save(&event_for_db.frame, &event_for_db.plate, &snapshot_dir).await;
+                        let crop_path = snapshot::save_crop(
+                            &event_for_db.frame,
+                            event_for_db.bbox,
+                            &event_for_db.plate,
+                            &snapshot_dir,
+                        )
+                        .await;
 
-                        if let Some(plate_read) = db::log_read(&event_for_db, snapshot_path, &db_for_db).await {
+                        if let Some(plate_read) =
+                            db::log_read(&event_for_db, snapshot_path, crop_path, &db_for_db).await
+                        {
                             let _ = plate_tx_clone.send(plate_read);
                         }
 
-                        if let Some(trim_days) = trim_history_days {
-                            db::trim_history(trim_days, &db_for_db, &snapshot_dir).await;
-                        }
-
-                        if let Some(trim_mb) = trim_mb {
-                            snapshot::trim(&snapshot_dir, trim_mb).await;
-                        }
                     });
 
                     // Branch B: Access Control Task
                     let event_for_gate = event.clone();
                     let db_for_gate = db_pool.clone();
                     let encryption_key_clone = encryption_key.clone();
+                    let gate_enabled = config_rx.borrow().gate_enabled;
 
                     tasks.spawn(async move {
+                        if !gate_enabled {
+                            crate::metrics::bump(&crate::metrics::GATE_SKIPPED);
+                            tracing::info!(
+                                "[GATE] dilewati untuk {} (trigger dimatikan di Settings)",
+                                event_for_gate.plate
+                            );
+                            return;
+                        }
+
                         let is_allowed = db::check_whitelist(&event_for_gate.plate, &db_for_gate).await;
                         if is_allowed {
                             let _ = gate::trigger_api(&db_for_gate, &encryption_key_clone, &event_for_gate.plate).await;

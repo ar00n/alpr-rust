@@ -12,6 +12,12 @@ AXIOS_INSTANCE.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
+
+  // Kios /display memakai display key read-only, bukan JWT.
+  const displayKey = localStorage.getItem('display_key')
+  if (!token && displayKey) {
+    config.headers['X-Display-Key'] = displayKey
+  }
   
   return config
 })

@@ -42,7 +42,8 @@ pub async fn websocket_handler(
 
     let claims = token_data.claims;
 
-    let _user = sqlx::query_as!(User, "SELECT * FROM users WHERE username = ?", &claims.sub)
+    let _user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = ?")
+        .bind(&claims.sub)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?

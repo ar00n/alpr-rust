@@ -1,5 +1,5 @@
-use axum::{middleware, Router};
-use tower_http::cors::{Any, CorsLayer};
+use axum::{http::HeaderValue, middleware, Router};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use utoipa_swagger_ui::SwaggerUi;
@@ -7,17 +7,36 @@ use utoipa_swagger_ui::SwaggerUi;
 use crate::{auth, handlers, openapi, state::AppState};
 
 pub fn build_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_headers(Any)
-        .allow_methods(Any);
+    // Dashboard dilayani nginx di origin yang sama, jadi CORS tidak dibutuhkan.
+    // Kalau ada klien lain (mis. dev vite), set CORS_ALLOWED_ORIGINS="http://host:5173,https://..."
+    let cors = match std::env::var("CORS_ALLOWED_ORIGINS") {
+        Ok(list) if !list.trim().is_empty() => {
+            let origins: Vec<HeaderValue> = list
+                .split(',')
+                .filter_map(|o| o.trim().parse::<HeaderValue>().ok())
+                .collect();
+            tracing::info!("CORS: {} origin diizinkan", origins.len());
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(origins))
+                .allow_headers(Any)
+                .allow_methods(Any)
+        }
+        // Tanpa CORS_ALLOWED_ORIGINS: tidak ada origin lintas-domain yang diizinkan.
+        _ => CorsLayer::new()
+            .allow_origin(AllowOrigin::list(Vec::<HeaderValue>::new()))
+            .allow_headers(Any)
+            .allow_methods(Any),
+    };
 
     let public_routes = OpenApiRouter::new()
         .routes(routes!(handlers::websocket_handler))
-        .routes(routes!(handlers::login_user));
+        .routes(routes!(handlers::login_user))
+        .routes(routes!(handlers::health::health));
 
     let auth_routes = OpenApiRouter::new()
         .routes(routes!(handlers::get_history_handler))
+        .routes(routes!(handlers::verify_plate))
+        .routes(routes!(handlers::export_dataset))
         .routes(routes!(handlers::get_snapshot))
         .routes(routes!(handlers::get_allow_list, handlers::add_allow_list))
         .routes(routes!(handlers::delete_allow_list))
@@ -26,6 +45,8 @@ pub fn build_router(state: AppState) -> Router {
             handlers::import_allow_list_csv
         ))
         .routes(routes!(handlers::mjpeg_stream_handler))
+        .routes(routes!(handlers::list_cameras))
+        .routes(routes!(handlers::get_camera_frame))
         .routes(routes!(handlers::change_password))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -38,8 +59,11 @@ pub fn build_router(state: AppState) -> Router {
             handlers::delete_user,
             handlers::get_users
         ))
-        .routes(routes!(handlers::get_framerate, handlers::update_framerate))
-        .routes(routes!(handlers::get_rtsp_url, handlers::update_rtsp_url))
+        .routes(routes!(
+            handlers::create_camera,
+            handlers::update_camera,
+            handlers::delete_camera
+        ))
         .routes(routes!(
             handlers::get_trim_snapshots,
             handlers::update_trim_snapshots
@@ -53,11 +77,21 @@ pub fn build_router(state: AppState) -> Router {
             handlers::update_min_confidence
         ))
         .routes(routes!(
+            handlers::get_gate_enabled,
+            handlers::update_gate_enabled
+        ))
+        .routes(routes!(
             handlers::add_custom_action,
             handlers::get_custom_actions,
             handlers::delete_custom_action
         ))
         .routes(routes!(handlers::test_custom_action))
+        .routes(routes!(handlers::health::stats))
+        .routes(routes!(
+            handlers::create_display_key,
+            handlers::get_display_key,
+            handlers::delete_display_key
+        ))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

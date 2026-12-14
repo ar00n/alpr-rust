@@ -1,189 +1,125 @@
-import { useState } from "react"
-import { useForm } from "@tanstack/react-form"
-import { Video, Loader2, AlertCircle, CheckCircle2 } from "lucide-react"
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Video, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 
-import { useAuthStore } from "@/src/store/useAuthStore"
-import { Dialog, DialogContent } from "@/components/ui/dialog"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-  CardFooter,
-} from "@/components/ui/card"
-import { useGetRtspUrl, useUpdateRtspUrl } from "@/lib/rust_api/schema"
-import { getErrorMessage } from "../main";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { camerasApi, cameraKeys, useCameras } from '@/lib/cameras';
+import { useAuthStore } from '@/src/store/useAuthStore';
+import { getErrorMessage } from '@/src/main';
 
+/**
+ * Muncul untuk admin saat belum ada kamera sama sekali.
+ * Penambahan/pengubahan kamera selanjutnya lewat tab Settings.
+ */
 export function RtspSetupModal() {
-  const { isAuthenticated, isAdmin } = useAuthStore()
-  const [isDismissed, setIsDismissed] = useState(false)
-  const [serverError, setServerError] = useState<string | null>(null)
-  const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const { isAuthenticated, isAdmin } = useAuthStore();
+  const queryClient = useQueryClient();
+  const { data: cameras, isLoading } = useCameras(isAuthenticated && isAdmin);
+  const [isDismissed, setIsDismissed] = useState(false);
 
-  // Skip querying if user is not authenticated or not an admin
-  const { data: rtspUrl, isPending, isError } = useGetRtspUrl({
-    query: {
-      enabled: isAuthenticated && isAdmin,
+  const [name, setName] = useState('Kamera 1');
+  const [rtspUrl, setRtspUrl] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const createMutation = useMutation({
+    mutationFn: camerasApi.create,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: cameraKeys.list });
+      setSuccess('Kamera ditambahkan, stream sedang dihubungkan.');
+      setRtspUrl('');
     },
-  })
+    onError: (err) => setError(getErrorMessage(err)),
+  });
 
-  const updateRtspUrlMutation = useUpdateRtspUrl()
+  if (!isAuthenticated || !isAdmin || isDismissed) return null;
+  if (isLoading || (cameras && cameras.length > 0)) return null;
 
-  const form = useForm({
-    defaultValues: {
-      rtspUrl: "",
-    },
-    onSubmit: async ({ value }) => {
-      setServerError(null)
-      setSuccessMessage(null)
-      try {
-        await updateRtspUrlMutation.mutateAsync({
-          data: { rtsp_url: value.rtspUrl },
-        })
-        setSuccessMessage("RTSP stream URL updated and verified successfully!")
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
 
-        // Automatically dismiss the modal after 2 seconds
-        setTimeout(() => {
-          setIsDismissed(true)
-        }, 2000)
-      } catch (error: any) {
-        // Extract error message from Rust backend HTTP 400 response
-        const errorMessage = getErrorMessage(error);
+    if (!rtspUrl.trim()) {
+      setError('RTSP URL wajib diisi');
+      return;
+    }
+    if (!rtspUrl.startsWith('rtsp://') && !rtspUrl.startsWith('rtsps://')) {
+      setError('URL harus diawali rtsp:// atau rtsps://');
+      return;
+    }
 
-        setServerError(errorMessage)
-      }
-    },
-  })
-
-  // Keep open while setting RTSP URL or while showing the success message
-  const shouldBeOpen = Boolean(
-    isAuthenticated && isAdmin && !isPending && !isError && (!rtspUrl?.rtsp_url || successMessage)
-  )
-  const isOpen = shouldBeOpen && !isDismissed
+    createMutation.mutate({ name: name.trim() || 'Kamera 1', rtsp_url: rtspUrl.trim(), fps: 1, enabled: true });
+  };
 
   return (
-    <Dialog
-      open={isOpen}
-      onOpenChange={(open) => {
-        if (!open) {
-          setIsDismissed(true)
-        }
-      }}
-    >
-      <DialogContent className="p-0 sm:max-w-[425px]">
-        <Card className="border-0 shadow-none">
-          <CardHeader>
-            <CardTitle>Set RTSP Stream URL</CardTitle>
-            <CardDescription>
-              Please provide a valid RTSP URL for the video stream. We will test
-              the connection before saving.
-            </CardDescription>
-          </CardHeader>
+    <Dialog open onOpenChange={(open) => !open && setIsDismissed(true)}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Tambahkan Kamera Pertama</DialogTitle>
+          <DialogDescription>
+            Masukkan RTSP URL kamera ANPR. Koneksi diuji dulu sebelum disimpan.
+          </DialogDescription>
+        </DialogHeader>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              form.handleSubmit()
-            }}
-          >
-            <CardContent className="space-y-4">
-              {/* Server Error Banner */}
-              {serverError && (
-                <div className="flex items-start gap-2.5 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-semibold">Validation Failed</p>
-                    <p className="opacity-90">{serverError}</p>
-                  </div>
-                </div>
-              )}
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {error && (
+            <div className="flex items-start gap-2.5 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <p className="opacity-90">{error}</p>
+            </div>
+          )}
+          {success && (
+            <div className="flex items-start gap-2.5 rounded-md border border-emerald-500/50 bg-emerald-500/10 p-3 text-xs text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <p className="opacity-90">{success}</p>
+            </div>
+          )}
 
-              {/* Success Banner */}
-              {successMessage && (
-                <div className="flex items-start gap-2.5 rounded-md border border-emerald-500/50 bg-emerald-500/10 p-3 text-xs text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-semibold">Connection Successful</p>
-                    <p className="opacity-90">{successMessage}</p>
-                  </div>
-                </div>
-              )}
+          <div className="space-y-2">
+            <Label htmlFor="cameraName">Nama Kamera</Label>
+            <Input
+              id="cameraName"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Timbangan IN"
+              autoComplete="off"
+            />
+          </div>
 
-              <form.Field
-                name="rtspUrl"
-                validators={{
-                  onChange: ({ value }) => {
-                    if (!value) return "RTSP URL is required"
-                    if (
-                      !value.startsWith("rtsp://") &&
-                      !value.startsWith("rtsps://")
-                    ) {
-                      return "URL must start with rtsp:// or rtsps://"
-                    }
-                    return undefined
-                  },
-                }}
-                children={(field) => {
-                  const isInvalid =
-                    field.state.meta.isTouched && !field.state.meta.isValid
-                  return (
-                    <div className="space-y-2">
-                      <Label htmlFor={field.name}>RTSP Stream URL</Label>
-                      <div className="relative">
-                        <Video className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                        <Input
-                          id={field.name}
-                          name={field.name}
-                          type="text"
-                          placeholder="rtsp://192.168.1.100:554/stream"
-                          className="pl-9"
-                          value={field.state.value}
-                          disabled={updateRtspUrlMutation.isPending}
-                          onBlur={field.handleBlur}
-                          onChange={(e) => {
-                            if (serverError) setServerError(null)
-                            if (successMessage) setSuccessMessage(null)
-                            field.handleChange(e.target.value)
-                          }}
-                          aria-invalid={isInvalid}
-                          autoComplete="off"
-                        />
-                      </div>
-                      {isInvalid && (
-                        <p className="text-xs text-destructive">
-                          {field.state.meta.errors.join(", ")}
-                        </p>
-                      )}
-                    </div>
-                  )
-                }}
-              />
-            </CardContent>
+          <div className="space-y-2">
+            <Label htmlFor="rtspUrl">RTSP Stream URL</Label>
+            <Video className="absolute left-3 top-2.5 hidden h-4 w-4" />
+            <Input
+              id="rtspUrl"
+              value={rtspUrl}
+              onChange={(e) => {
+                setError(null);
+                setRtspUrl(e.target.value);
+              }}
+              placeholder="rtsp://192.168.1.100:554/stream"
+              autoComplete="off"
+            />
+            <p className="text-xs text-muted-foreground">
+              FPS default 1 per kamera — bisa diubah di Settings.
+            </p>
+          </div>
 
-            <CardFooter>
-              <Button
-                type="submit"
-                className="w-full"
-                disabled={updateRtspUrlMutation.isPending}
-              >
-                {updateRtspUrlMutation.isPending ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Testing RTSP Connection...
-                  </>
-                ) : (
-                  "Save & Connect"
-                )}
-              </Button>
-            </CardFooter>
-          </form>
-        </Card>
+          <Button type="submit" className="w-full" disabled={createMutation.isPending}>
+            {createMutation.isPending ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Menguji koneksi RTSP...
+              </>
+            ) : (
+              'Simpan & Hubungkan'
+            )}
+          </Button>
+        </form>
       </DialogContent>
     </Dialog>
-  )
+  );
 }

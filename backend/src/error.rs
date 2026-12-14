@@ -5,6 +5,8 @@ use reqwest::StatusCode;
 
 #[derive(utoipa::ToSchema)]
 pub struct AppErrorResponse {
+    /// Hanya dipakai saat serialisasi (utoipa schema), tidak pernah dibaca di kode.
+    #[allow(dead_code)]
     error: String,
 }
 
@@ -36,6 +38,10 @@ impl AppError {
 
     pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, message)
+    }
+
+    pub fn too_many_requests(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, message)
     }
 
     pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {

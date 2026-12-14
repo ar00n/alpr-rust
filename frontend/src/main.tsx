@@ -9,6 +9,7 @@ import {
 import { toast } from 'sonner'
 import './App.css'
 import App from './App.tsx'
+import Display from './components/Display.tsx'
 import { Toaster } from '@/components/ui/sonner.tsx'
 import { useAuthStore } from './store/useAuthStore.ts';
 
@@ -60,10 +61,12 @@ export const queryClient = new QueryClient({
   },
 })
 
+const isDisplay = window.location.pathname.replace(/\/+$/, '') === '/display'
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      {isDisplay ? <Display /> : <App />}
       <Toaster />
     </QueryClientProvider>
   </StrictMode>,

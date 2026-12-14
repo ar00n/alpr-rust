@@ -1,10 +1,13 @@
 mod actions;
 mod auth;
+mod camera_auth;
+mod cameras;
 mod crypto;
 mod db;
 mod error;
 mod handlers;
 mod lpr;
+mod metrics;
 mod models;
 mod openapi;
 mod router;
@@ -12,18 +15,42 @@ mod rtsp;
 mod shutdown;
 mod state;
 
-use axum::body::Bytes;
-use tokio::sync::{broadcast, watch};
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, watch};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 use crate::{
     auth::jwt::setup_jwt,
+    cameras::CameraSupervisor,
     crypto::get_or_create_key,
     lpr::system::start_lpr_system,
-    models::{PipelineConfig, PlateRead, VideoFrame},
-    rtsp::start_rtsp_ingest,
+    models::{Camera, PipelineConfig, PlateRead, VideoFrame},
     state::AppState,
 };
+
+/// Simpan hanya `keep` file backup terbaru.
+fn prune_backups(dir: &str, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((e.path(), meta.modified().ok()?))
+        })
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(_, modified)| *modified);
+    for (path, _) in files.iter().take(files.len() - keep) {
+        let _ = std::fs::remove_file(path);
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,20 +68,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&snapshot_dir).unwrap();
 
     let (plate_tx, _) = broadcast::channel::<PlateRead>(100);
-    let (rtsp_tx, _) = broadcast::channel::<Option<Bytes>>(100);
-    let (pipeline_frame_tx, pipeline_frame_rx) = watch::channel::<Option<VideoFrame>>(None);
+    // Antrean frame gabungan semua kamera untuk worker inferensi tunggal.
+    let (frame_tx, frame_rx) = mpsc::channel::<(i64, Option<crate::models::Roi>, VideoFrame)>(8);
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
-
-    let fps: u32 =
-        sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'processing_framerate'")
-            .fetch_optional(&db)
-            .await?
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(1);
-
-    let rtsp_url = sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'rtsp_url'")
-        .fetch_optional(&db)
-        .await?;
 
     let trim_snapshots_mb: Option<u64> =
         sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'trim_snapshots_mb'")
@@ -68,44 +84,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
             .map(|v| v.parse::<u64>().unwrap_or(0));
 
+    let gate_enabled: bool =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'gate_enabled'")
+            .fetch_optional(&db)
+            .await?
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(true);
+
     let min_confidence: f32 =
         sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'min_confidence'")
             .fetch_optional(&db)
             .await?
             .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.8);
+            .unwrap_or(0.6);
 
     let (pipeline_config_tx, pipeline_config_rx) =
         watch::channel::<PipelineConfig>(PipelineConfig {
-            fps,
-            rtsp_url,
             trim_snapshots_mb,
             trim_history_days,
             min_confidence,
+            gate_enabled,
         });
 
-    let tx_clone = rtsp_tx.clone();
-    let pipeline_tx_clone = pipeline_frame_tx.clone();
-    let rtsp_shutdown_rx = shutdown_tx.subscribe();
-
-    let pipeline_config_rx_rtsp = pipeline_config_rx.clone();
-    let rtsp_handle = tokio::spawn(async move {
-        if let Err(e) = start_rtsp_ingest(
-            tx_clone,
-            pipeline_tx_clone,
-            pipeline_config_rx_rtsp,
-            rtsp_shutdown_rx,
-        )
-        .await
-        {
-            tracing::error!("RTSP stream error: {:?}", e);
-        }
-    });
-
     let encryption_key = get_or_create_key().unwrap();
+    if let Err(e) = camera_auth::migrate_plaintext(&db, &encryption_key).await {
+        tracing::error!("[CAM] migrasi kredensial RTSP gagal: {:?}", e);
+    }
+
+    let cameras = Arc::new(CameraSupervisor::new(
+        frame_tx,
+        shutdown_tx.clone(),
+        encryption_key.clone(),
+    ));
+
+    let db_cameras = sqlx::query_as::<_, Camera>(
+        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc FROM cameras ORDER BY id",
+    )
+    .fetch_all(&db)
+    .await?;
+
+    for camera in &db_cameras {
+        cameras.sync(camera).await;
+    }
+    tracing::info!(
+        "📷 {} kamera terdaftar, {} aktif",
+        db_cameras.len(),
+        db_cameras.iter().filter(|c| c.enabled).count()
+    );
 
     let lpr_handle = start_lpr_system(
-        pipeline_frame_rx,
+        frame_rx,
         plate_tx.clone(),
         db.clone(),
         encryption_key.clone(),
@@ -114,11 +142,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         shutdown_tx.subscribe(),
     );
 
+    // Housekeeping periodik: retensi history + batas ukuran snapshot, keluar dari
+    // jalur insert supaya tidak menahan penyimpanan setiap plat.
+    {
+        let trim_db = db.clone();
+        let trim_dir = snapshot_dir.clone();
+        let trim_cfg = pipeline_config_tx.subscribe();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+            ticker.tick().await; // tick pertama langsung
+            loop {
+                ticker.tick().await;
+                let (mb, days) = {
+                    let cfg = trim_cfg.borrow();
+                    (cfg.trim_snapshots_mb, cfg.trim_history_days)
+                };
+                if let Some(days) = days {
+                    crate::lpr::services::db::trim_history(days, &trim_db, &trim_dir).await;
+                }
+                if let Some(mb) = mb {
+                    crate::lpr::services::snapshot::trim(&trim_dir, mb).await;
+                }
+            }
+        });
+    }
+
+    // Backup SQLite harian: checkpoint WAL lalu salin file DB, simpan 7 terakhir.
+    if let Ok(backup_dir) = std::env::var("BACKUP_DIR") {
+        let backup_db = db.clone();
+        tokio::spawn(async move {
+            let _ = std::fs::create_dir_all(&backup_dir);
+            let db_path = std::env::var("DATABASE_URL")
+                .unwrap_or_default()
+                .trim_start_matches("sqlite://")
+                .split('?')
+                .next()
+                .unwrap_or_default()
+                .to_string();
+
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(86_400));
+            loop {
+                ticker.tick().await;
+
+                if db_path.is_empty() {
+                    tracing::warn!("[BACKUP] DATABASE_URL tidak dikenali, backup dilewati");
+                    break;
+                }
+
+                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+                let target = format!("{backup_dir}/anpr-{stamp}.db");
+
+                // Semua perubahan WAL ditulis ke file utama dulu supaya salinan konsisten.
+                let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .execute(&backup_db)
+                    .await;
+
+                match std::fs::copy(&db_path, &target) {
+                    Ok(bytes) => tracing::info!("[BACKUP] {} ({} KB)", target, bytes / 1024),
+                    Err(e) => tracing::error!("[BACKUP] gagal: {}", e),
+                }
+
+                prune_backups(&backup_dir, 7);
+            }
+        });
+    }
+
     let state = AppState {
         db: db.clone(),
         plate_tx,
-        rtsp_tx,
         pipeline_config_tx,
+        cameras: cameras.clone(),
+        login_attempts: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         jwt: setup_jwt(),
         encryption_key,
     };
@@ -136,7 +230,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Cleaning up active background channels and DB connections...");
     let _ = shutdown_tx.send(());
     let _ = lpr_handle.await;
-    let _ = rtsp_handle.await;
     db.close().await;
     tracing::info!("👋 Shutdown complete. Goodbye!");
 

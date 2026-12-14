@@ -39,7 +39,8 @@ impl PaddleOcr {
         Ok(Self { session, vocab })
     }
 
-    pub fn recognize(&mut self, img: &DynamicImage) -> Result<(String, f32), Box<dyn Error>> {
+    /// Mengembalikan (teks, skor per karakter) — skor selaras 1:1 dengan teks.
+    pub fn recognize(&mut self, img: &DynamicImage) -> Result<(String, Vec<f32>), Box<dyn Error>> {
         let target_height = 48;
         let max_width = 320;
 
@@ -109,12 +110,6 @@ impl PaddleOcr {
             last_idx = idx; // Resets to 0 upon hitting a blank, enabling repeating chars
         }
 
-        let confidence = if confidences.is_empty() {
-            0.0
-        } else {
-            confidences.iter().sum::<f32>() / confidences.len() as f32
-        };
-
-        Ok((decoded_text, confidence))
+        Ok((decoded_text, confidences))
     }
 }

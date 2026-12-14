@@ -1,14 +1,15 @@
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
+    http::header,
+    response::{IntoResponse, Response},
     Extension, Json,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
-    error::AppErrorResponse,
-    models::{PlateRead, User},
+    error::{AppError, AppErrorResponse},
+    models::{PlateRead, User, VerifyPlatePayload},
     state::AppState,
 };
 
@@ -18,6 +19,12 @@ pub struct PaginationParams {
     pub page: Option<u64>,
     pub per_page: Option<u64>,
     pub plate: Option<String>,
+    /// Filter kamera.
+    pub camera_id: Option<i64>,
+    /// Tanggal awal (YYYY-MM-DD), inklusif.
+    pub from: Option<String>,
+    /// Tanggal akhir (YYYY-MM-DD), inklusif.
+    pub to: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -56,38 +63,58 @@ pub async fn get_history_handler(
     let limit = per_page as i64;
 
     let search_pattern = params.plate.as_ref().map(|p| format!("%{p}%"));
+    let from = params.from.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let to = params.to.as_deref().map(str::trim).filter(|v| !v.is_empty());
 
-    let total: i64 = sqlx::query_scalar!(
+    let total: i64 = sqlx::query_scalar::<_, i64>(
         r#"
-        SELECT COUNT(*) 
-        FROM plate_reads 
+        SELECT COUNT(*)
+        FROM plate_reads
         WHERE (?1 IS NULL OR plate LIKE ?1)
+          AND (?2 IS NULL OR camera_id = ?2)
+          AND (?3 IS NULL OR date(timestamp) >= date(?3))
+          AND (?4 IS NULL OR date(timestamp) <= date(?4))
         "#,
-        search_pattern
     )
+    .bind(&search_pattern)
+    .bind(params.camera_id)
+    .bind(from)
+    .bind(to)
     .fetch_one(&state.db)
     .await
     .unwrap_or(0);
 
-    let reads = sqlx::query_as!(
-        PlateRead,
+    let reads = sqlx::query_as::<_, PlateRead>(
         r#"
         SELECT 
             id, 
             plate, 
             confidence, 
             snapshot_image, 
-            timestamp as "timestamp: DateTime<Utc>", 
-            was_allowed 
-        FROM plate_reads 
+            timestamp, 
+            was_allowed,
+            camera_id,
+            plate_raw,
+            plate_crop,
+            is_correct,
+            corrected_plate,
+            verified_at,
+            raw_scores
+        FROM plate_reads
         WHERE (?1 IS NULL OR plate LIKE ?1)
-        ORDER BY id DESC 
+          AND (?4 IS NULL OR camera_id = ?4)
+          AND (?5 IS NULL OR date(timestamp) >= date(?5))
+          AND (?6 IS NULL OR date(timestamp) <= date(?6))
+        ORDER BY id DESC
         LIMIT ?2 OFFSET ?3
         "#,
-        search_pattern,
-        limit,
-        offset
     )
+    .bind(&search_pattern)
+    .bind(limit)
+    .bind(offset)
+    .bind(params.camera_id)
+    .bind(from)
+    .bind(to)
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
@@ -101,4 +128,152 @@ pub async fn get_history_handler(
         total,
         total_pages,
     })
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/history/{id}/verify",
+    params(("id" = i64, Path, description = "Id pembacaan plat")),
+    request_body = VerifyPlatePayload,
+    responses(
+        (status = 200, description = "Hasil verifikasi tersimpan", body = PlateRead),
+        (status = 400, description = "Payload tidak valid", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Data tidak ditemukan", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "History"
+)]
+/// Verifikasi manusia: plat benar / salah, dan plat yang seharusnya.
+pub async fn verify_plate(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(payload): Json<VerifyPlatePayload>,
+) -> Result<Json<PlateRead>, AppError> {
+    let corrected = match payload.correct {
+        true => None,
+        false => {
+            let raw = payload
+                .corrected_plate
+                .as_deref()
+                .ok_or_else(|| AppError::bad_request("Isi plat yang benar untuk koreksi"))?;
+            let normalized = crate::lpr::plate::normalize_plate(raw)
+                .ok_or_else(|| AppError::bad_request("Plat koreksi tidak berbentuk plat RI"))?;
+            Some(normalized)
+        }
+    };
+
+    sqlx::query(
+        "UPDATE plate_reads SET is_correct = ?, corrected_plate = ?, verified_at = CURRENT_TIMESTAMP WHERE id = ?",
+    )
+    .bind(payload.correct)
+    .bind(&corrected)
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let read = sqlx::query_as::<_, PlateRead>(
+        r#"
+        SELECT id, plate, confidence, snapshot_image, timestamp, was_allowed, camera_id,
+               plate_raw, plate_crop, is_correct, corrected_plate, verified_at
+        FROM plate_reads WHERE id = ?
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?
+    .ok_or_else(|| AppError::not_found("Data tidak ditemukan"))?;
+
+    Ok(Json(read))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DatasetParams {
+    pub camera_id: Option<i64>,
+    pub limit: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/history/dataset",
+    params(DatasetParams),
+    responses(
+        (status = 200, description = "CSV dataset (hanya baris terverifikasi)", content_type = "text/csv"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "History"
+)]
+/// Export dataset untuk retrain OCR: file crop + label terverifikasi manusia.
+pub async fn export_dataset(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Query(params): Query<DatasetParams>,
+) -> Result<Response, AppError> {
+    let limit = params.limit.unwrap_or(2000).clamp(1, 10_000) as i64;
+
+    let rows: Vec<(String, Option<String>, Option<String>, Option<bool>, Option<String>)> =
+        sqlx::query_as(
+            r#"
+            SELECT plate, plate_raw, corrected_plate, is_correct, plate_crop
+            FROM plate_reads
+            WHERE plate_crop IS NOT NULL
+              AND is_correct IS NOT NULL
+              AND (?1 IS NULL OR camera_id = ?1)
+            ORDER BY id DESC
+            LIMIT ?2
+            "#,
+        )
+        .bind(params.camera_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let mut csv = String::from("file,label,plate_ocr,plate_raw
+");
+    let mut exported = 0usize;
+
+    for (plate, raw, corrected, is_correct, crop) in rows {
+        let Some(crop) = crop else { continue };
+        let Some(is_correct) = is_correct else { continue };
+
+        // Label: plat apa adanya kalau benar, atau plat koreksi kalau salah.
+        let label = if is_correct {
+            plate.clone()
+        } else {
+            match corrected {
+                Some(c) => c,
+                None => continue,
+            }
+        };
+
+        csv.push_str(&format!(
+            "{},{},{},{}
+",
+            crop,
+            label,
+            plate,
+            raw.unwrap_or_default()
+        ));
+        exported += 1;
+    }
+
+    tracing::info!("[DATASET] export {} baris terverifikasi", exported);
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"plate-dataset.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response())
 }

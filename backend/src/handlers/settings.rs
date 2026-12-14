@@ -3,10 +3,9 @@ use axum::{extract::State, Extension, Json};
 use crate::{
     error::{AppError, AppErrorResponse},
     models::{
-        UpdateFrameratePayload, UpdateMinConfidencePayload, UpdateRTSPUrlPayload,
-        UpdateTrimHistoryPayload, UpdateTrimSnapshotsPayload, User,
+        GateEnabledPayload, UpdateMinConfidencePayload, UpdateTrimHistoryPayload,
+        UpdateTrimSnapshotsPayload, User,
     },
-    rtsp::validate_rtsp_url,
     state::AppState,
 };
 
@@ -30,126 +29,6 @@ async fn update_db_setting(
     .map_err(|e| AppError::internal(e.to_string()))?;
 
     Ok(())
-}
-
-#[utoipa::path(
-    put,
-    path = "/api/settings/framerate",
-    request_body = UpdateFrameratePayload,
-    responses(
-        (status = 200, description = "Framerate updated successfully", body = Object),
-        (status = 401, description = "Unauthorized", body = AppErrorResponse),
-        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
-        (status = 500, description = "Database error", body = AppErrorResponse)
-    ),
-    security(
-        ("bearer_auth" = [])
-    ),
-    tag = "Settings"
-)]
-pub async fn update_framerate(
-    State(state): State<AppState>,
-    Extension(_user): Extension<User>,
-    Json(payload): Json<UpdateFrameratePayload>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    update_db_setting(
-        &state.db,
-        "processing_framerate",
-        Some(payload.framerate.to_string()),
-    )
-    .await?;
-
-    state.pipeline_config_tx.send_modify(|config| {
-        config.fps = payload.framerate;
-    });
-
-    Ok(Json(
-        serde_json::json!({"status": "success", "framerate": payload.framerate}),
-    ))
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/settings/framerate",
-    responses(
-        (status = 200, description = "Current processing framerate", body = UpdateFrameratePayload),
-        (status = 401, description = "Unauthorized", body = AppErrorResponse),
-        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
-        (status = 500, description = "Database error", body = AppErrorResponse)
-    ),
-    security(
-        ("bearer_auth" = [])
-    ),
-    tag = "Settings"
-)]
-pub async fn get_framerate(
-    State(state): State<AppState>,
-    Extension(_user): Extension<User>,
-) -> Result<Json<UpdateFrameratePayload>, AppError> {
-    let framerate = state.pipeline_config_tx.borrow().fps;
-    Ok(Json(UpdateFrameratePayload { framerate }))
-}
-
-#[utoipa::path(
-    put,
-    path = "/api/settings/rtsp_url",
-    request_body = UpdateRTSPUrlPayload,
-    responses(
-        (status = 200, description = "RTSP URL updated successfully", body = Object),
-        (status = 400, description = "Invalid or unreachable RTSP URL", body = AppErrorResponse),
-        (status = 401, description = "Unauthorized", body = AppErrorResponse),
-        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
-        (status = 500, description = "Database or Internal Error", body = AppErrorResponse)
-    ),
-    security(
-        ("bearer_auth" = [])
-    ),
-    tag = "Settings"
-)]
-pub async fn update_rtsp_url(
-    State(state): State<AppState>,
-    Extension(_user): Extension<User>,
-    Json(payload): Json<UpdateRTSPUrlPayload>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let url_to_check = payload.rtsp_url.clone();
-
-    if let Some(url) = url_to_check {
-        validate_rtsp_url(url, 5)
-            .await
-            .map_err(|e| AppError::bad_request(format!("RTSP Validation Failed: {}", e)))?;
-    }
-
-    update_db_setting(&state.db, "rtsp_url", payload.rtsp_url.clone()).await?;
-
-    state.pipeline_config_tx.send_modify(|config| {
-        config.rtsp_url = payload.rtsp_url.clone();
-    });
-
-    Ok(Json(
-        serde_json::json!({"status": "success", "rtsp_url": payload.rtsp_url}),
-    ))
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/settings/rtsp_url",
-    responses(
-        (status = 200, description = "Current RTSP URL", body = UpdateRTSPUrlPayload),
-        (status = 401, description = "Unauthorized", body = AppErrorResponse),
-        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
-        (status = 500, description = "Database error", body = AppErrorResponse)
-    ),
-    security(
-        ("bearer_auth" = [])
-    ),
-    tag = "Settings"
-)]
-pub async fn get_rtsp_url(
-    State(state): State<AppState>,
-    Extension(_user): Extension<User>,
-) -> Result<Json<UpdateRTSPUrlPayload>, AppError> {
-    let rtsp_url = state.pipeline_config_tx.borrow().rtsp_url.clone();
-    Ok(Json(UpdateRTSPUrlPayload { rtsp_url }))
 }
 
 #[utoipa::path(
@@ -320,4 +199,62 @@ pub async fn get_min_confidence(
 ) -> Result<Json<UpdateMinConfidencePayload>, AppError> {
     let min_confidence = state.pipeline_config_tx.borrow().min_confidence;
     Ok(Json(UpdateMinConfidencePayload { min_confidence }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/settings/gate",
+    responses(
+        (status = 200, description = "Status saklar trigger gerbang/webhook", body = GateEnabledPayload),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Settings"
+)]
+pub async fn get_gate_enabled(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+) -> Json<GateEnabledPayload> {
+    Json(GateEnabledPayload {
+        gate_enabled: state.pipeline_config_tx.borrow().gate_enabled,
+    })
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/settings/gate",
+    request_body = GateEnabledPayload,
+    responses(
+        (status = 200, description = "Saklar diperbarui", body = Object),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
+        (status = 500, description = "Database error", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Settings"
+)]
+pub async fn update_gate_enabled(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<GateEnabledPayload>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    update_db_setting(&state.db, "gate_enabled", Some(payload.gate_enabled.to_string())).await?;
+
+    state
+        .pipeline_config_tx
+        .send_modify(|config| config.gate_enabled = payload.gate_enabled);
+
+    tracing::info!(
+        "[GATE] trigger {}",
+        if payload.gate_enabled { "diaktifkan" } else { "dimatikan" }
+    );
+
+    Ok(Json(
+        serde_json::json!({"status": "success", "gate_enabled": payload.gate_enabled}),
+    ))
 }

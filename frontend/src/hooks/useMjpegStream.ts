@@ -3,6 +3,9 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 
 interface UseMjpegStreamProps {
   queryParams?: Record<string, any>;
+  /** Wajib unik per stream (mis. ['/api/stream', cameraId]); tanpa ini beberapa
+   *  tile berbagi satu entri cache React Query dan stream yang sama. */
+  queryKey?: readonly unknown[];
   autoReconnect?: boolean; // Default: true
   reconnectInterval?: number; // Delay in ms before retry, default: 2000
   maxRetries?: number; // Max retries before entering 'failed' state, default: Infinity
@@ -13,6 +16,7 @@ export type StreamStatus = 'idle' | 'connected' | 'reconnecting' | 'failed';
 export function useMjpegStream(props?: UseMjpegStreamProps) {
   const {
     queryParams,
+    queryKey,
     autoReconnect = true,
     reconnectInterval = 2000,
     maxRetries = Infinity,
@@ -31,6 +35,7 @@ export function useMjpegStream(props?: UseMjpegStreamProps) {
     refetch,
   } = useMjpegStreamHandler({
     query: {
+      queryKey,
       gcTime: 0,
       staleTime: Infinity,
       refetchOnWindowFocus: false,

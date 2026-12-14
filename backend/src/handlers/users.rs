@@ -6,6 +6,8 @@ use axum::{
 use chrono::{Duration, Utc};
 use jsonwebtoken::encode;
 
+use std::time::Instant;
+
 use crate::{
     error::{AppError, AppErrorResponse},
     models::{
@@ -57,6 +59,40 @@ pub async fn create_user(
     }))
 }
 
+/// Maksimal percobaan login gagal per username dalam jendela waktu ini.
+const LOGIN_MAX_ATTEMPTS: u32 = 5;
+const LOGIN_WINDOW_SECS: u64 = 300;
+
+fn login_throttle(state: &AppState, username: &str, failed: bool) -> Result<(), AppError> {
+    let mut attempts = state
+        .login_attempts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    if !failed {
+        attempts.remove(username);
+        return Ok(());
+    }
+
+    let entry = attempts.entry(username.to_string()).or_insert((0, Instant::now()));
+    if entry.1.elapsed().as_secs() > LOGIN_WINDOW_SECS {
+        *entry = (1, Instant::now());
+        return Ok(());
+    }
+
+    entry.0 += 1;
+    if entry.0 >= LOGIN_MAX_ATTEMPTS {
+        let sisa = LOGIN_WINDOW_SECS.saturating_sub(entry.1.elapsed().as_secs());
+        tracing::warn!("[AUTH] login terkunci sementara: {}", username);
+        return Err(AppError::too_many_requests(format!(
+            "Terlalu banyak percobaan login. Coba lagi dalam {} detik.",
+            sisa
+        )));
+    }
+
+    Ok(())
+}
+
 #[utoipa::path(
     post,
     path = "/api/auth/login",
@@ -72,6 +108,23 @@ pub async fn login_user(
     State(state): State<AppState>,
     Json(payload): Json<UserLoginRequest>,
 ) -> Result<Json<LoginResponse>, AppError> {
+    // Tolak lebih awal kalau username ini sedang terkunci.
+    {
+        let attempts = state
+            .login_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((count, first)) = attempts.get(&payload.username) {
+            if *count >= LOGIN_MAX_ATTEMPTS && first.elapsed().as_secs() <= LOGIN_WINDOW_SECS {
+                let sisa = LOGIN_WINDOW_SECS.saturating_sub(first.elapsed().as_secs());
+                return Err(AppError::too_many_requests(format!(
+                    "Terlalu banyak percobaan login. Coba lagi dalam {} detik.",
+                    sisa
+                )));
+            }
+        }
+    }
+
     let hash = sqlx::query_scalar!(
         "SELECT password_hash FROM users WHERE username = $1",
         payload.username
@@ -80,12 +133,24 @@ pub async fn login_user(
     .await
     .map_err(|_| AppError::unauthorized("Invalid credentials"))?;
 
-    let success = bcrypt::verify(&payload.password, &hash)
-        .map_err(|_| AppError::unauthorized("Invalid credentials"))?;
+    let must_change_password: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT must_change_password FROM users WHERE username = ?",
+    )
+    .bind(&payload.username)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+
+    let success = bcrypt::verify(&payload.password, &hash).unwrap_or(false);
 
     if !success {
+        login_throttle(&state, &payload.username, true)?;
         return Err(AppError::unauthorized("Invalid credentials"));
     }
+
+    login_throttle(&state, &payload.username, false)?;
 
     let now = Utc::now();
     let expires_at = now + Duration::weeks(1);
@@ -106,7 +171,10 @@ pub async fn login_user(
     let token = encode(&state.jwt.header, &claims, &state.jwt.encoding_key)
         .map_err(|_| AppError::internal("Error generating authentication token"))?;
 
-    Ok(Json(LoginResponse { token }))
+    Ok(Json(LoginResponse {
+        token,
+        must_change_password,
+    }))
 }
 
 #[utoipa::path(
@@ -207,10 +275,14 @@ pub async fn change_password(
     let hash = bcrypt::hash(&payload.new_password, bcrypt::DEFAULT_COST)
         .map_err(|e| AppError::internal(e.to_string()))?;
 
-    let result = sqlx::query!("UPDATE users SET password_hash = ? WHERE id = ?", hash, id)
-        .execute(&state.db)
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?;
+    let result = sqlx::query(
+        "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
+    )
+    .bind(hash)
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("User not found"));

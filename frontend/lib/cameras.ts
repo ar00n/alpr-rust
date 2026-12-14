@@ -1,0 +1,51 @@
+import { useQuery } from '@tanstack/react-query';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
+
+/** Baris API /api/cameras (belum ada di client orval yang di-generate). */
+export interface Camera {
+  id: number;
+  name: string;
+  rtsp_url: string;
+  fps: number;
+  enabled: boolean;
+  running: boolean;
+  /** "x1,y1,x2,y2" persen (0-100). null = seluruh frame. */
+  roi?: string | null;
+  /** Umur frame terakhir (detik). null kalau kamera tidak berjalan. */
+  last_frame_age_secs?: number | null;
+}
+
+export interface CameraPayload {
+  name: string;
+  rtsp_url: string;
+  fps: number;
+  enabled: boolean;
+  roi?: string | null;
+}
+
+export const camerasApi = {
+  list: () => AXIOS_INSTANCE.get<Camera[]>('/api/cameras').then((r) => r.data),
+  create: (payload: CameraPayload) =>
+    AXIOS_INSTANCE.post<Camera>('/api/cameras', payload).then((r) => r.data),
+  update: (id: number, payload: CameraPayload) =>
+    AXIOS_INSTANCE.put<Camera>(`/api/cameras/${id}`, payload).then((r) => r.data),
+  remove: (id: number) => AXIOS_INSTANCE.delete(`/api/cameras/${id}`).then((r) => r.data),
+  /** Satu frame JPEG terakhir, untuk pemilih ROI. */
+  frame: (id: number) =>
+    AXIOS_INSTANCE.get(`/api/cameras/${id}/frame`, { responseType: 'blob' }).then(
+      (r) => r.data as Blob,
+    ),
+};
+
+export const cameraKeys = {
+  list: ['cameras'] as const,
+};
+
+export function useCameras(enabled = true) {
+  return useQuery({
+    queryKey: cameraKeys.list,
+    queryFn: camerasApi.list,
+    enabled,
+    refetchInterval: 15_000,
+  });
+}

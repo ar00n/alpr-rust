@@ -40,7 +40,8 @@ pub async fn get_snapshot(
         .file_name()
         .ok_or(AppError::bad_request("Missing filename"))?;
 
-    let filepath = PathBuf::from("snapshots").join(safe_filename);
+    let snapshot_dir = std::env::var("SNAPSHOT_DIR").unwrap_or_else(|_| "snapshots".to_string());
+    let filepath = PathBuf::from(snapshot_dir).join(safe_filename);
 
     if !filepath.exists() {
         return Err(AppError::not_found("File not found"));

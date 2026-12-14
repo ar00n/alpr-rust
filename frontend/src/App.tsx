@@ -40,6 +40,9 @@ export default function App() {
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const [cameraFilter, setCameraFilter] = useState<string>('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const perPage = 10;
 
   const handleSearchChange = useCallback((newSearch: string) => {
@@ -52,8 +55,11 @@ export default function App() {
       page,
       per_page: perPage,
       plate: search ? search : undefined,
+      camera_id: cameraFilter ? Number(cameraFilter) : undefined,
+      from: dateFrom || undefined,
+      to: dateTo || undefined,
     }),
-    [page, perPage, search]
+    [page, perPage, search, cameraFilter, dateFrom, dateTo]
   );
 
   const historyQueryKey = useMemo(() => {
@@ -222,10 +228,20 @@ export default function App() {
         </div>
       </header>
 
+      {localStorage.getItem('must_change_password') === 'true' && (
+        <div className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+          <b>Password default masih dipakai.</b> Hanya mode baca (GET) yang diizinkan sampai Anda
+          menggantinya: <b>Settings → User Access → Change Pwd</b>.
+        </div>
+      )}
+
       {/* Responsive Scrollable / Adaptive Tabs */}
       <Tabs defaultValue="live" className="space-y-4 sm:space-y-6">
-        <div className="w-full overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
-          <TabsList className={`w-full min-w-[360px] sm:min-w-0 grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-3'} h-auto p-1`}>
+        <div className="w-full overflow-x-auto py-1 scrollbar-none">
+          {/* h-auto! wajib: varian group-data-horizontal/tabs:h-8 di tabs.tsx lebih
+              spesifik dari h-auto, sehingga tanpa ! tinggi list terkunci 32px dan
+              trigger (39px) terpotong oleh overflow-x-auto di wrapper ini. */}
+          <TabsList className={`w-full min-w-[360px] sm:min-w-0 grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-3'} h-auto! p-1`}>
             <TabsTrigger value="live" className="gap-1.5 sm:gap-2 py-2 px-2 sm:px-3 text-xs sm:text-sm">
               <Activity className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span className="truncate">Live View</span>
@@ -264,6 +280,21 @@ export default function App() {
         <TabsContent value="history">
           <History
             plates={plates}
+            cameraFilter={cameraFilter}
+            onCameraFilterChange={(v) => {
+              setCameraFilter(v);
+              setPage(1);
+            }}
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onDateFromChange={(v) => {
+              setDateFrom(v);
+              setPage(1);
+            }}
+            onDateToChange={(v) => {
+              setDateTo(v);
+              setPage(1);
+            }}
             page={page}
             totalPages={totalPages}
             total={total}

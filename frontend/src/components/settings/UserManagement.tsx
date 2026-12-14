@@ -54,7 +54,10 @@ export default function UserManagement() {
     changePasswordMutation.mutate(
       { id, data: { new_password: updatedPassword } },
       {
-        onSuccess: () => alert("Password updated successfully."),
+        onSuccess: () => {
+          localStorage.setItem('must_change_password', 'false');
+          alert("Password updated successfully.");
+        },
         onError: (err) => alert(`Failed to update password: ${err}`)
       }
     );

@@ -1,7 +1,6 @@
-version: '3.8'
-
 services:
   backend:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -12,12 +11,15 @@ services:
     environment:
       - ENABLE_CUDA=${ENABLE_CUDA:-false}
       - ENABLE_OPENVINO=${ENABLE_OPENVINO:-false}
+      # opsional: ganti detektor plat tanpa build ulang
+      - PLATE_DETECTOR_MODEL=${PLATE_DETECTOR_MODEL:-models/number-plate-yolo26n.onnx}
     volumes:
       # Persist the SQLite database outside the container
       - backend_data:/app/data
       - backend_snapshots:/app/snapshots
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
       dockerfile: Dockerfile

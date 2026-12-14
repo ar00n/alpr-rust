@@ -17,6 +17,131 @@ pub struct PlateRead {
     pub snapshot_image: Option<String>,
     pub was_allowed: bool,
     pub timestamp: DateTime<Utc>,
+    pub camera_id: Option<i64>,
+    /// Teks OCR mentah sebelum normalisasi.
+    pub plate_raw: Option<String>,
+    /// Probabilitas per karakter untuk `plate_raw` (JSON array).
+    pub raw_scores: Option<String>,
+    /// File crop plat (kualitas tinggi) untuk verifikasi/dataset.
+    pub plate_crop: Option<String>,
+    /// NULL = belum diverifikasi, 1 = benar, 0 = salah.
+    pub is_correct: Option<bool>,
+    /// Plat yang seharusnya (dipakai saat is_correct = 0).
+    pub corrected_plate: Option<String>,
+    pub verified_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct VerifyPlatePayload {
+    /// true = plat terbaca benar, false = salah (isi corrected_plate).
+    pub correct: bool,
+    #[schema(example = "B1234XYZ")]
+    pub corrected_plate: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct Camera {
+    pub id: i64,
+    pub name: String,
+    pub rtsp_url: String,
+    pub fps: i64,
+    pub enabled: bool,
+    /// Area analisis "x1,y1,x2,y2" persen (0-100). None = seluruh frame.
+    pub roi: Option<String>,
+    /// Kredensial RTSP terenkripsi (JSON {"username","password"}). Tidak dikirim ke klien.
+    #[serde(skip)]
+    pub rtsp_auth_enc: Option<String>,
+}
+
+/// Area analisis dalam fraksi 0..1 dari ukuran frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Roi {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl Roi {
+    /// Parse "x1,y1,x2,y2" persen. Nilai tidak wajar -> None (dianggap tanpa ROI).
+    pub fn parse(spec: &str) -> Option<Roi> {
+        let parts: Vec<f32> = spec
+            .split(',')
+            .map(|p| p.trim().parse::<f32>())
+            .collect::<Result<_, _>>()
+            .ok()?;
+        if parts.len() != 4 {
+            return None;
+        }
+
+        let roi = Roi {
+            x1: parts[0] / 100.0,
+            y1: parts[1] / 100.0,
+            x2: parts[2] / 100.0,
+            y2: parts[3] / 100.0,
+        };
+
+        let valid = roi.x1 >= 0.0
+            && roi.y1 >= 0.0
+            && roi.x2 <= 1.0
+            && roi.y2 <= 1.0
+            && roi.x2 > roi.x1
+            && roi.y2 > roi.y1;
+        if valid {
+            Some(roi)
+        } else {
+            None
+        }
+    }
+
+    /// Kotak piksel (x, y, w, h) di dalam frame.
+    pub fn to_pixels(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
+        let x = (self.x1 * width as f32).round().max(0.0) as u32;
+        let y = (self.y1 * height as f32).round().max(0.0) as u32;
+        let x2 = (self.x2 * width as f32).round().min(width as f32) as u32;
+        let y2 = (self.y2 * height as f32).round().min(height as f32) as u32;
+        (x, y, x2.saturating_sub(x), y2.saturating_sub(y))
+    }
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CameraResponse {
+    #[serde(flatten)]
+    pub camera: Camera,
+    /// True kalau ingest stream sedang berjalan di proses ini.
+    pub running: bool,
+    /// Umur frame terakhir (detik). None kalau kamera tidak berjalan.
+    pub last_frame_age_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct CameraPayload {
+    pub name: String,
+    pub rtsp_url: String,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// "x1,y1,x2,y2" persen. Kosong/null = seluruh frame.
+    #[serde(default)]
+    pub roi: Option<String>,
+    /// Kredensial RTSP (dienkripsi sebelum disimpan). Kosong = tanpa kredensial.
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+fn default_fps() -> u32 {
+    1
+}
+
+/// Konfigurasi runtime satu kamera (dikirim ke task ingest lewat watch channel).
+#[derive(Clone, Debug)]
+pub struct CameraConfig {
+    pub rtsp_url: String,
+    pub fps: u32,
+    pub roi: Option<Roi>,
 }
 
 fn default_true() -> bool {
@@ -39,6 +164,8 @@ pub struct User {
     pub username: String,
     pub password_hash: String,
     pub is_admin: bool,
+    #[serde(default)]
+    pub must_change_password: bool,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -60,16 +187,6 @@ pub struct UserResponse {
     pub is_admin: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct UpdateFrameratePayload {
-    pub framerate: u32,
-}
-
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct UpdateRTSPUrlPayload {
-    pub rtsp_url: Option<String>,
-}
-
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UpdateTrimSnapshotsPayload {
     pub trim_snapshots_mb: Option<u64>,
@@ -85,6 +202,11 @@ pub struct UpdateMinConfidencePayload {
     pub min_confidence: f32,
 }
 
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct GateEnabledPayload {
+    pub gate_enabled: bool,
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UserLoginRequest {
     pub username: String,
@@ -94,6 +216,8 @@ pub struct UserLoginRequest {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LoginResponse {
     pub token: String,
+    /// True kalau akun masih memakai password default (hanya GET yang diizinkan).
+    pub must_change_password: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -105,17 +229,21 @@ pub struct VideoFrame {
 
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
-    pub fps: u32,
-    pub rtsp_url: Option<String>,
     pub trim_snapshots_mb: Option<u64>,
     pub trim_history_days: Option<u64>,
     pub min_confidence: f32,
+    /// Saklar darurat: false = jangan panggil webhook/gerbang sama sekali.
+    pub gate_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct PlateEvent {
+    pub camera_id: i64,
     pub plate: String,
+    pub raw_text: String,
+    pub raw_scores: Vec<f32>,
     pub confidence: f32,
+    pub bbox: (f32, f32, f32, f32),
     pub frame: VideoFrame,
 }
 
@@ -154,4 +282,31 @@ pub struct CustomActionResponse {
 pub struct TestActionResponse {
     pub status: u16,
     pub body: String,
+}
+
+#[cfg(test)]
+mod roi_tests {
+    use super::Roi;
+
+    #[test]
+    fn parses_percent_roi() {
+        let roi = Roi::parse("25,50,75,100").expect("harus valid");
+        assert!((roi.x1 - 0.25).abs() < 1e-6);
+        assert!((roi.y2 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_invalid_roi() {
+        assert!(Roi::parse("").is_none());
+        assert!(Roi::parse("10,10").is_none());
+        assert!(Roi::parse("80,10,20,50").is_none()); // x2 <= x1
+        assert!(Roi::parse("0,0,120,50").is_none()); // di luar frame
+        assert!(Roi::parse("a,b,c,d").is_none());
+    }
+
+    #[test]
+    fn converts_to_pixels() {
+        let roi = Roi::parse("25,50,75,100").unwrap();
+        assert_eq!(roi.to_pixels(1920, 1080), (480, 540, 960, 540));
+    }
 }

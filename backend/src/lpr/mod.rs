@@ -1,6 +1,7 @@
 mod detection;
 mod pipeline;
+pub mod plate;
 mod recognition;
-mod services;
+pub mod services;
 pub mod system;
 mod utils;

@@ -1,0 +1,279 @@
+//! Normalisasi plat nomor Indonesia + persiapan kontras untuk OCR.
+//!
+//! Layout plat RI: `1-2 huruf kode wilayah + 1-4 angka + 1-3 huruf` (3..=9 karakter,
+//! tanpa pemisah). Skema warna yang harus didukung:
+//!   - hitam di atas kuning (angkutan niaga)
+//!   - hitam di atas putih  (dinas / listrik)
+//!   - putih di atas hitam  (pribadi) -> perlu invert sebelum masuk model OCR
+//!
+//! Modul ini sengaja bebas dependency supaya logikanya bisa diuji terpisah.
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Letter,
+    Digit,
+}
+
+fn to_letter(c: char) -> char {
+    match c {
+        '0' => 'O',
+        '1' => 'I',
+        '2' => 'Z',
+        '3' => 'J',
+        '5' => 'S',
+        '6' => 'G',
+        '7' => 'T',
+        '8' => 'B',
+        _ => c,
+    }
+}
+
+fn to_digit(c: char) -> char {
+    match c {
+        'O' | 'Q' | 'D' => '0',
+        'I' | 'L' => '1',
+        'Z' => '2',
+        'S' => '5',
+        'B' => '8',
+        'G' => '6',
+        'J' => '3',
+        'T' => '7',
+        _ => c,
+    }
+}
+
+fn fits(c: char, kind: Kind) -> bool {
+    match kind {
+        Kind::Letter => c.is_ascii_alphabetic(),
+        Kind::Digit => c.is_ascii_digit(),
+    }
+}
+
+/// Bisa dikoreksi ke tipe yang diharapkan (0<->O, 1<->I, 8<->B, ...).
+fn repairable(c: char, kind: Kind) -> bool {
+    match kind {
+        Kind::Letter => to_letter(c).is_ascii_alphabetic(),
+        Kind::Digit => to_digit(c).is_ascii_digit(),
+    }
+}
+
+/// Buang semua pemisah, uppercase, buang karakter non-ASCII.
+pub fn canonicalize(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Teks OCR -> plat RI kanonik tanpa pemisah. `None` kalau tidak berbentuk plat RI.
+///
+/// Toleransi maksimal 1 karakter salah tipe (koreksi 0/O, 1/I, 8/B, 6/G, ...),
+/// dan hanya untuk plat >= 6 karakter. Plat pendek harus persis benar.
+/// shortcut: tidak memvalidasi daftar kode wilayah, hanya pola; perketat kalau
+/// ada false-accept di allow list.
+pub fn normalize_plate(raw: &str) -> Option<String> {
+    let canonical = canonicalize(raw);
+    let n = canonical.len();
+    if !(3..=9).contains(&n) {
+        return None;
+    }
+    let chars: Vec<char> = canonical.chars().collect();
+
+    // Cari pembagian yang paling cocok: (skor, jumlah koreksi, prefix, angka).
+    // Skor menghitung char yang sudah benar ATAU bisa dikoreksi, supaya split yang
+    // butuh 1 koreksi (mis. I->1) menang atas split yang menyisakan char tak terbaca.
+    let mut best: Option<(usize, usize, usize, usize)> = None;
+    for prefix in 1..=2usize {
+        for digits in 1..=4usize {
+            let Some(suffix) = n.checked_sub(prefix + digits) else {
+                continue;
+            };
+            if !(1..=3).contains(&suffix) {
+                continue;
+            }
+
+            let mut score = 0;
+            let mut repairs = 0;
+            for (i, &c) in chars.iter().enumerate() {
+                let kind = if i < prefix || i >= prefix + digits {
+                    Kind::Letter
+                } else {
+                    Kind::Digit
+                };
+                if fits(c, kind) {
+                    score += 1;
+                } else {
+                    repairs += 1;
+                    if repairable(c, kind) {
+                        score += 1;
+                    }
+                }
+            }
+
+            let is_better = match best {
+                None => true,
+                Some((best_score, best_repairs, _, _)) => {
+                    score > best_score || (score == best_score && repairs < best_repairs)
+                }
+            };
+            if is_better {
+                best = Some((score, repairs, prefix, digits));
+            }
+        }
+    }
+
+    // Tie-break: kandidat yang lebih awal menang, sehingga kode wilayah 1 huruf
+    // (B, D, F, L, ... mayoritas plat) dipilih saat ambigu secara statistik.
+    let (_, repairs, prefix, digits) = best?;
+    let max_repairs = if n >= 6 { 1 } else { 0 };
+    if repairs > max_repairs {
+        return None;
+    }
+
+    Some(
+        chars
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                if i < prefix || i >= prefix + digits {
+                    to_letter(c)
+                } else {
+                    to_digit(c)
+                }
+            })
+            .collect(),
+    )
+}
+
+/// LUT 256 entri untuk crop plat: invert plat gelap (teks putih di bg hitam)
+/// lalu percentile stretch 2%-98% supaya kontras kuning/putih/hitam seragam.
+pub fn luma_lut(hist: &[u32; 256]) -> [u8; 256] {
+    let total: u64 = hist.iter().map(|&c| c as u64).sum();
+    let mut lut = [0u8; 256];
+
+    if total == 0 {
+        for (v, out) in lut.iter_mut().enumerate() {
+            *out = v as u8;
+        }
+        return lut;
+    }
+
+    let t_lo = total * 2 / 100;
+    let t_med = total / 2;
+    let t_hi = total * 98 / 100;
+
+    let (mut lo, mut median, mut hi) = (0u8, 0u8, 255u8);
+    let (mut got_lo, mut got_med, mut got_hi) = (false, false, false);
+    let mut acc = 0u64;
+    for v in 0..256usize {
+        acc += hist[v] as u64;
+        if !got_lo && acc >= t_lo {
+            lo = v as u8;
+            got_lo = true;
+        }
+        if !got_med && acc >= t_med {
+            median = v as u8;
+            got_med = true;
+        }
+        if !got_hi && acc >= t_hi {
+            hi = v as u8;
+            got_hi = true;
+        }
+    }
+    if hi <= lo {
+        hi = lo.saturating_add(1);
+    }
+
+    // Median ~ warna background (mayoritas piksel crop). Gelap = plat pribadi.
+    let invert = median < 128;
+
+    for v in 0..256usize {
+        let x = if invert { 255 - v as u8 } else { v as u8 };
+        lut[v] = if x <= lo {
+            0
+        } else if x >= hi {
+            255
+        } else {
+            ((x - lo) as u32 * 255 / (hi - lo) as u32) as u8
+        };
+    }
+
+    lut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm(raw: &str) -> Option<String> {
+        normalize_plate(raw)
+    }
+
+    #[test]
+    fn indonesian_layouts() {
+        for (raw, want) in [
+            ("B 1234 XYZ", "B1234XYZ"),
+            ("B1234XYZ", "B1234XYZ"),
+            ("B-1234-XYZ", "B1234XYZ"),
+            ("b 1234 xyz", "B1234XYZ"),
+            ("B1234XYZ ", "B1234XYZ"),
+            ("B 1234 XY", "B1234XY"),
+            ("B1234XY", "B1234XY"),
+            ("AB 1234 CD", "AB1234CD"),
+            ("AB1234CD", "AB1234CD"),
+            ("D 12 AB", "D12AB"),
+            ("D-12-AB", "D12AB"),
+            ("F 8891 XY", "F8891XY"),
+            ("L 1234 AB", "L1234AB"),
+            ("AB 1234 BCD", "AB1234BCD"),
+            ("BG 8891 KA", "BG8891KA"),
+            ("B 1 A", "B1A"),
+        ] {
+            assert_eq!(norm(raw).as_deref(), Some(want), "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn ocr_confusions_are_repaired() {
+        // "BI234XYZ" sengaja tidak diuji: itu bisa sah sebagai "BI 234 XYZ" (0 koreksi),
+        // jadi sistem memilih tanpa koreksi. Kasus di bawah tidak punya tafsir bebas koreksi.
+        assert_eq!(norm("B1Z34XYZ").as_deref(), Some("B1234XYZ")); // Z -> 2
+        assert_eq!(norm("B1234XY2").as_deref(), Some("B1234XYZ")); // 2 -> Z
+        assert_eq!(norm("81234XYZ").as_deref(), Some("B1234XYZ")); // 8 -> B
+    }
+
+    #[test]
+    fn rejects_junk() {
+        assert!(norm("").is_none());
+        assert!(norm("D-I--48").is_none()); // bukan plat RI setelah dinormalisasi
+        assert!(norm("TRUCKSCALE").is_none()); // >9 karakter
+        assert!(norm("1234567890123").is_none());
+        assert!(norm("SELAMAT DATANG").is_none());
+    }
+
+    #[test]
+    fn lut_inverts_dark_plates() {
+        // putih di atas hitam -> teks harus jadi gelap, background terang
+        let mut hist = [0u32; 256];
+        hist[25] = 900;
+        hist[230] = 100;
+        let lut = luma_lut(&hist);
+        assert!(lut[230] < 128, "teks putih harus jadi gelap");
+        assert!(lut[25] > 128, "bg hitam harus jadi terang");
+
+        // hitam di atas kuning / putih -> tidak di-invert
+        let mut hist = [0u32; 256];
+        hist[200] = 900;
+        hist[30] = 100;
+        let lut = luma_lut(&hist);
+        assert!(lut[200] > 128, "bg terang harus tetap terang");
+        assert!(lut[30] < 128, "teks gelap harus tetap gelap");
+    }
+
+    #[test]
+    fn lut_handles_empty_histogram() {
+        let lut = luma_lut(&[0u32; 256]);
+        assert_eq!(lut[0], 0);
+        assert_eq!(lut[255], 255);
+    }
+}

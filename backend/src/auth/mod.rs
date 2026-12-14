@@ -1,3 +1,4 @@
+pub mod display;
 pub mod jwt;
 pub mod middleware;
 

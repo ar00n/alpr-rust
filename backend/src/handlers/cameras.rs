@@ -1,0 +1,300 @@
+use axum::{
+    extract::{Path, State},
+    http::header,
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
+use tokio::time::{timeout, Duration};
+
+use crate::{
+    error::{AppError, AppErrorResponse},
+    models::{Camera, CameraPayload, CameraResponse, User},
+    rtsp::validate_rtsp_url,
+    state::AppState,
+};
+
+fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
+    if payload.name.trim().is_empty() {
+        return Err(AppError::bad_request("Nama kamera wajib diisi"));
+    }
+    let (clean_url, _) = crate::camera_auth::split_credentials(payload.rtsp_url.trim());
+    if !clean_url.starts_with("rtsp://") && !clean_url.starts_with("rtsps://") {
+        return Err(AppError::bad_request(
+            "URL kamera harus diawali rtsp:// atau rtsps://",
+        ));
+    }
+    if !(1..=30).contains(&payload.fps) {
+        return Err(AppError::bad_request("FPS kamera harus 1-30"));
+    }
+    if let Some(roi) = payload.roi.as_deref().filter(|r| !r.trim().is_empty()) {
+        if crate::models::Roi::parse(roi).is_none() {
+            return Err(AppError::bad_request(
+                "ROI harus 'x1,y1,x2,y2' persen (0-100), mis. 20,40,80,95",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// URL dibersihkan dari kredensial; kredensial dienkripsi (atau dikosongkan).
+fn prepare_payload(
+    payload: &CameraPayload,
+    encrypted: &[u8],
+) -> Result<(String, Option<String>), AppError> {
+    let (url, from_url) = crate::camera_auth::split_credentials(payload.rtsp_url.trim());
+
+    let username = payload
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| from_url.as_ref().map(|c| c.username.clone()));
+
+    let password = payload
+        .password
+        .clone()
+        .or_else(|| from_url.as_ref().map(|c| c.password.clone()))
+        .unwrap_or_default();
+
+    match username {
+        Some(user) => {
+            let enc = crate::camera_auth::encrypt(&user, &password, encrypted)?;
+            Ok((url, Some(enc)))
+        }
+        None => Ok((url, None)),
+    }
+}
+
+async fn to_response(state: &AppState, camera: Camera) -> CameraResponse {
+    CameraResponse {
+        running: state.cameras.running(camera.id).await,
+        last_frame_age_secs: state.cameras.last_frame_age(camera.id).await,
+        camera,
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/cameras",
+    responses(
+        (status = 200, description = "Daftar kamera", body = [CameraResponse]),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Cameras"
+)]
+pub async fn list_cameras(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Vec<CameraResponse>>, AppError> {
+    let cameras = sqlx::query_as::<_, Camera>(
+        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc FROM cameras ORDER BY id",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let mut out = Vec::with_capacity(cameras.len());
+    for camera in cameras {
+        out.push(to_response(&state, camera).await);
+    }
+
+    // URL RTSP sering menyimpan user:password kamera -> jangan bocor ke non-admin.
+    if !user.is_admin {
+        for camera in &mut out {
+            camera.camera.rtsp_url = String::new();
+        }
+    }
+
+    Ok(Json(out))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/cameras",
+    request_body = CameraPayload,
+    responses(
+        (status = 200, description = "Kamera dibuat", body = CameraResponse),
+        (status = 400, description = "Payload tidak valid atau stream tidak bisa dihubungi", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Cameras"
+)]
+pub async fn create_camera(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<CameraPayload>,
+) -> Result<Json<CameraResponse>, AppError> {
+    validate_payload(&payload)?;
+
+    validate_rtsp_url(payload.rtsp_url.clone(), 5)
+        .await
+        .map_err(AppError::bad_request)?;
+
+    let (clean_url, auth_enc) = prepare_payload(&payload, &state.encryption_key)?;
+
+    let camera = sqlx::query_as::<_, Camera>(
+        r#"
+        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, rtsp_auth_enc)
+        VALUES (?, ?, ?, ?, ?, ?)
+        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc
+        "#,
+    )
+    .bind(payload.name.trim())
+    .bind(&clean_url)
+    .bind(payload.fps as i64)
+    .bind(payload.enabled)
+    .bind(&payload.roi)
+    .bind(&auth_enc)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    state.cameras.sync(&camera).await;
+    tracing::info!("[CAM {}] ditambahkan: {}", camera.id, camera.name);
+
+    Ok(Json(to_response(&state, camera).await))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/cameras/{id}",
+    params(("id" = i64, Path, description = "Camera id")),
+    request_body = CameraPayload,
+    responses(
+        (status = 200, description = "Kamera diperbarui", body = CameraResponse),
+        (status = 400, description = "Payload tidak valid atau stream tidak bisa dihubungi", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
+        (status = 404, description = "Kamera tidak ditemukan", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Cameras"
+)]
+pub async fn update_camera(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(payload): Json<CameraPayload>,
+) -> Result<Json<CameraResponse>, AppError> {
+    validate_payload(&payload)?;
+
+    validate_rtsp_url(payload.rtsp_url.clone(), 5)
+        .await
+        .map_err(AppError::bad_request)?;
+
+    let (clean_url, auth_enc) = prepare_payload(&payload, &state.encryption_key)?;
+
+    let camera = sqlx::query_as::<_, Camera>(
+        r#"
+        UPDATE cameras
+        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, rtsp_auth_enc = ?
+        WHERE id = ?
+        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc
+        "#,
+    )
+    .bind(payload.name.trim())
+    .bind(&clean_url)
+    .bind(payload.fps as i64)
+    .bind(payload.enabled)
+    .bind(&payload.roi)
+    .bind(&auth_enc)
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?
+    .ok_or_else(|| AppError::not_found(format!("Kamera {} tidak ditemukan", id)))?;
+
+    state.cameras.sync(&camera).await;
+
+    Ok(Json(to_response(&state, camera).await))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/cameras/{id}",
+    params(("id" = i64, Path, description = "Camera id")),
+    responses(
+        (status = 200, description = "Kamera dihapus"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
+        (status = 404, description = "Kamera tidak ditemukan", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Cameras"
+)]
+pub async fn delete_camera(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let deleted = sqlx::query("DELETE FROM cameras WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+
+    if deleted.rows_affected() == 0 {
+        return Err(AppError::not_found(format!("Kamera {} tidak ditemukan", id)));
+    }
+
+    state.cameras.stop(id).await;
+    tracing::info!("[CAM {}] dihapus", id);
+
+    Ok(Json(serde_json::json!({ "status": "success" })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/cameras/{id}/frame",
+    params(("id" = i64, Path, description = "Camera id")),
+    responses(
+        (status = 200, description = "Satu frame JPEG terakhir", content_type = "image/jpeg"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Kamera tidak aktif / tidak mengirim frame", body = AppErrorResponse)
+    ),
+    security(
+        ("bearer_auth" = [])
+    ),
+    tag = "Cameras"
+)]
+/// Ambil satu frame untuk pemilih ROI di UI (drag area analisis).
+pub async fn get_camera_frame(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let mut rx = state
+        .cameras
+        .stream(id)
+        .await
+        .ok_or_else(|| AppError::not_found(format!("Kamera {} tidak aktif", id)))?;
+
+    let frame = timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await {
+                Ok(Some(bytes)) => return Some(bytes),
+                Ok(None) => return None,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| AppError::not_found("Kamera tidak mengirim frame".to_string()))?;
+
+    Ok(([(header::CONTENT_TYPE, "image/jpeg")], frame).into_response())
+}

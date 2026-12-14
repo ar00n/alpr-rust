@@ -1,10 +1,12 @@
+import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Camera, AlertCircle, Loader2, RefreshCw, Clock, RotateCw, CheckCircle2, XCircle } from 'lucide-react';
+import { Camera, AlertCircle, Loader2, RefreshCw, CheckCircle2, XCircle, Maximize2, Minimize2 } from 'lucide-react';
 import type { PlateRead } from '@/lib/rust_api/schema';
 import { useMjpegStream } from '@/src/hooks/useMjpegStream';
-import { cn } from '@/lib/utils';
+import { useCameras, type Camera as CameraModel } from '@/lib/cameras';
+import RoiOverlay from './RoiOverlay';
 
 interface LiveViewProps {
   recentPlates: PlateRead[];
@@ -13,83 +15,183 @@ interface LiveViewProps {
   onReload?: () => void;
 }
 
-export default function LiveView({ recentPlates, isLoading, isError, onReload }: LiveViewProps) {
-  const { imgRef, status, reconnect } = useMjpegStream();
+function CameraTile({
+  camera,
+  maximized = false,
+  onToggleMaximize,
+}: {
+  camera: CameraModel;
+  maximized?: boolean;
+  onToggleMaximize?: () => void;
+}) {
+  const frameAge = camera.last_frame_age_secs ?? null;
+  const staleFrames = camera.running && frameAge !== null && frameAge > 10;
+
+  const { imgRef, status, reconnect } = useMjpegStream({
+    queryParams: { camera_id: camera.id },
+    queryKey: ['/api/stream', camera.id],
+  });
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      <Card className="md:col-span-2">
+    <Card className={maximized ? 'flex h-full flex-col' : ''}>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center justify-between gap-2 text-base">
+          <span className="flex items-center gap-2 truncate">
+            <Camera size={18} className="shrink-0" />
+            <span className="truncate">{camera.name}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            <Badge
+              variant={!camera.running ? 'secondary' : staleFrames ? 'destructive' : 'default'}
+              className="text-xs"
+              title={
+                frameAge === null ? 'Kamera tidak berjalan' : `Frame terakhir ${frameAge} detik lalu`
+              }
+            >
+              {!camera.running ? 'Mati' : staleFrames ? `0 frame ${frameAge}s` : 'Aktif'}
+            </Badge>
+            {onToggleMaximize && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                title={maximized ? 'Perkecil (Esc)' : 'Perbesar (klik dua kali)'}
+                onClick={onToggleMaximize}
+              >
+                {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </Button>
+            )}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className={maximized ? 'flex min-h-0 flex-1 flex-col pb-3' : ''}>
+        <div
+          onDoubleClick={onToggleMaximize}
+          className={`relative w-full bg-slate-900 rounded-lg overflow-hidden flex items-center justify-center border-4 border-slate-800 ${
+            maximized ? 'h-full min-h-0 flex-1' : 'aspect-video'
+          } ${onToggleMaximize ? 'cursor-zoom-in' : ''}`}
+        >
+          <img
+            ref={imgRef}
+            className={`w-full h-full ${maximized ? 'object-contain' : 'object-cover'} ${
+              status !== 'connected' ? 'hidden' : 'block'
+            }`}
+            alt={`Live stream ${camera.name}`}
+          />
+
+          {(status === 'idle' || status === 'reconnecting') && (
+            <div className="absolute inset-0 bg-slate-900/80 flex flex-col items-center justify-center gap-2 text-slate-300 backdrop-blur-xs">
+              <Loader2 size={28} className="animate-spin text-white" />
+              <p className="text-xs font-medium">
+                {status === 'reconnecting' ? 'Reconnecting...' : 'Connecting...'}
+              </p>
+            </div>
+          )}
+
+          {status === 'failed' && (
+            <div className="absolute inset-0 bg-slate-900/90 flex flex-col items-center justify-center gap-2 text-red-400">
+              <AlertCircle size={28} />
+              <p className="text-xs font-medium">Stream gagal</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={reconnect}
+                className="gap-2 text-slate-200 border-slate-700 bg-slate-800 hover:bg-slate-700 hover:text-white"
+              >
+                <RefreshCw size={12} />
+                Retry
+              </Button>
+            </div>
+          )}
+
+          {status === 'connected' && camera.roi && (
+            <RoiOverlay roi={camera.roi} />
+          )}
+
+          {status === 'connected' && (
+            <div className="absolute top-3 right-3 flex items-center gap-2 pointer-events-none">
+              <span className="relative flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500" />
+              </span>
+              <span className="text-white text-[10px] font-medium uppercase tracking-wider bg-black/50 px-2 py-1 rounded backdrop-blur-sm">
+                Live
+              </span>
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function LiveView({ recentPlates, isLoading, isError, onReload }: LiveViewProps) {
+  const { data: cameras, isLoading: isLoadingCameras } = useCameras();
+  const [focusedId, setFocusedId] = useState<number | null>(null);
+
+  const focusedCamera = cameras?.find((c) => c.id === focusedId) ?? null;
+
+  // Esc untuk keluar dari mode besar (seperti NVR)
+  useEffect(() => {
+    if (!focusedCamera) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFocusedId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focusedCamera]);
+
+  const cameraName = (cameraId?: number | null) =>
+    cameras?.find((c) => c.id === cameraId)?.name ?? '—';
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+      <div className="xl:col-span-2 space-y-4">
+        {isLoadingCameras ? (
+          <Card>
+            <CardContent className="flex items-center justify-center gap-2 py-16 text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Memuat daftar kamera...
+            </CardContent>
+          </Card>
+        ) : focusedCamera ? (
+          <div className="fixed inset-0 z-50 flex flex-col gap-2 bg-black/95 p-3">
+            <CameraTile
+              camera={focusedCamera}
+              maximized
+              onToggleMaximize={() => setFocusedId(null)}
+            />
+            <p className="text-center text-xs text-slate-400">
+              Klik dua kali pada video atau tekan Esc untuk kembali ke grid
+            </p>
+          </div>
+        ) : cameras && cameras.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {cameras
+              .filter((c) => c.enabled)
+              .map((camera) => (
+                <CameraTile
+                  key={camera.id}
+                  camera={camera}
+                  onToggleMaximize={() => setFocusedId(camera.id)}
+                />
+              ))}
+          </div>
+        ) : (
+          <Card>
+            <CardContent className="flex flex-col items-center justify-center gap-2 py-16 text-center text-muted-foreground">
+              <Camera size={28} />
+              <p className="text-sm font-medium">Belum ada kamera terdaftar</p>
+              <p className="text-xs">Tambahkan RTSP URL kamera di tab Settings.</p>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+
+      <Card className="h-fit">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Camera size={20} />
-            Live Camera Feed
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="relative w-full aspect-video bg-slate-900 rounded-lg overflow-hidden flex items-center justify-center border-4 border-slate-800">
-            {/* Camera Stream Image Frame */}
-            <img
-              ref={imgRef}
-              className={`w-full h-full object-cover ${
-                status !== 'connected' ? 'hidden' : 'block'
-              }`}
-              alt="Live stream"
-            />
-
-            {/* Connecting / Reconnecting State */}
-            {(status === 'idle' || status === 'reconnecting') && (
-              <div className="absolute inset-0 bg-slate-900/80 flex flex-col items-center justify-center gap-2 text-slate-300 backdrop-blur-xs">
-                <Loader2 size={36} className="animate-spin text-white" />
-                <p className="text-sm font-medium">
-                  {status === 'reconnecting'
-                    ? 'Reconnecting to camera stream...'
-                    : 'Connecting to camera stream...'}
-                </p>
-              </div>
-            )}
-
-            {/* Connection Failed State */}
-            {status === 'failed' && (
-              <div className="absolute inset-0 bg-slate-900/90 flex flex-col items-center justify-center gap-3 text-red-400">
-                <AlertCircle size={36} />
-                <div className="text-center">
-                  <p className="text-sm font-medium">Failed to establish connection</p>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Check your network or server availability
-                  </p>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={reconnect}
-                  className="mt-1 gap-2 text-slate-200 border-slate-700 bg-slate-800 hover:bg-slate-700 hover:text-white"
-                >
-                  <RefreshCw size={14} />
-                  Try Reconnecting
-                </Button>
-              </div>
-            )}
-
-            {/* Live Indicator */}
-            {status === 'connected' && (
-              <div className="absolute top-4 right-4 flex items-center gap-2 pointer-events-none">
-                <span className="relative flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
-                </span>
-                <span className="text-white text-xs font-medium uppercase tracking-wider bg-black/50 px-2 py-1 rounded backdrop-blur-sm">
-                  LIVE
-                </span>
-              </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-4">
-          <CardTitle className="flex items-center gap-2 text-lg">
-            <Clock className="h-5 w-5 text-primary" />
+            <Loader2 className={`h-5 w-5 ${isLoading ? 'animate-spin' : 'hidden'}`} />
             Recent Detections
           </CardTitle>
         </CardHeader>
@@ -102,7 +204,7 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
               </div>
               {onReload && (
                 <Button variant="outline" size="sm" onClick={() => onReload()} className="gap-2">
-                  <RotateCw className="h-4 w-4" />
+                  <RefreshCw className="h-4 w-4" />
                   Reload
                 </Button>
               )}
@@ -113,65 +215,46 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
               <span>Loading detections...</span>
             </div>
           ) : recentPlates.length > 0 ? (
-            <div className="space-y-3">
-              {recentPlates.map((plate) => (
-                <div
-                  key={plate.id}
-                  className={cn(
-                    "flex items-center justify-between p-3.5 rounded-lg border bg-card shadow-sm hover:bg-accent/40 transition-all duration-150",
-                    plate.was_allowed
-                      ? "border-l-4 border-l-emerald-500"
-                      : "border-l-4 border-l-destructive"
-                  )}
-                >
-                  <div className="flex items-center gap-3">
-                    {/* Status Icon */}
-                    {plate.was_allowed ? (
-                      <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0" />
-                    ) : (
-                      <XCircle className="h-5 w-5 text-destructive shrink-0" />
-                    )}
-
-                    <div className="space-y-1">
-                      {/* Plate Badge Display */}
-                      <span className={cn("inline-flex items-center rounded-md border border-border/80 bg-muted/50 px-2.5 py-1 font-mono text-xs font-bold tracking-widest text-foreground shadow-xs transition-colors select-none whitespace-nowrap")}>
-                        {plate.plate}
-                      </span>
-
-                      <p className="text-xs text-muted-foreground">
+            <div className="space-y-2">
+              {recentPlates.map((plate) => {
+                const camera = plate as PlateRead & { camera_id?: number | null };
+                return (
+                  <div
+                    key={plate.id ?? `${plate.plate}-${plate.timestamp}`}
+                    className="flex items-center justify-between gap-2 rounded-md border p-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono font-bold truncate">{plate.plate}</p>
+                      <p className="text-[11px] text-muted-foreground truncate">
+                        {cameraName(camera.camera_id)} ·{' '}
                         {new Date(plate.timestamp).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
                         })}
                       </p>
                     </div>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span
+                        className={
+                          plate.was_allowed
+                            ? 'flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400'
+                            : 'flex items-center gap-1 text-[11px] font-medium text-destructive'
+                        }
+                      >
+                        {plate.was_allowed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                        {plate.was_allowed ? 'Allowed' : 'Denied'}
+                      </span>
+                      <Badge
+                        variant={plate.confidence >= 0.9 ? 'secondary' : 'outline'}
+                        className="text-[10px]"
+                      >
+                        {(plate.confidence * 100).toFixed(0)}%
+                      </Badge>
+                    </div>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    {/* Status Badge */}
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "text-xs font-medium",
-                        plate.was_allowed
-                          ? "border-emerald-500/30 text-emerald-600 bg-emerald-500/10 dark:text-emerald-400"
-                          : "border-destructive/30 text-destructive bg-destructive/10"
-                      )}
-                    >
-                      {plate.was_allowed ? "Allowed" : "Denied"}
-                    </Badge>
-
-                    {/* Confidence Score */}
-                    <Badge
-                      variant={plate.confidence >= 0.9 ? "secondary" : "outline"}
-                      className="font-mono text-xs text-muted-foreground"
-                    >
-                      {(plate.confidence * 100).toFixed(0)}%
-                    </Badge>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="text-center py-12 text-muted-foreground text-sm">

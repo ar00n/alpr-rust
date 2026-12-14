@@ -4,15 +4,25 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::State,
+    extract::{Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
+use utoipa::IntoParams;
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct StreamParams {
+    /// Id kamera. Kalau kosong, dipakai kamera aktif dengan id terkecil.
+    pub camera_id: Option<i64>,
+}
 
 #[utoipa::path(
     get,
     path = "/api/stream",
+    params(StreamParams),
     responses(
         (
             status = 200,
@@ -26,6 +36,11 @@ use tokio::sync::broadcast::error::RecvError;
             body = AppErrorResponse
         ),
         (
+            status = 404,
+            description = "Kamera tidak ditemukan / tidak aktif",
+            body = AppErrorResponse
+        ),
+        (
             status = 500,
             description = "Failed to build stream or internal server error",
             body = AppErrorResponse
@@ -34,12 +49,26 @@ use tokio::sync::broadcast::error::RecvError;
     security(
         ("bearer_auth" = [])
     ),
-    tag = "Settings"
+    tag = "Cameras"
 )]
 pub async fn mjpeg_stream_handler(
     State(state): State<AppState>,
+    Query(params): Query<StreamParams>,
 ) -> Result<impl IntoResponse, AppError> {
-    let mut rx = state.rtsp_tx.subscribe();
+    let camera_id = match params.camera_id {
+        Some(id) => id,
+        None => state
+            .cameras
+            .first_running()
+            .await
+            .ok_or_else(|| AppError::not_found("Belum ada kamera aktif"))?,
+    };
+
+    let mut rx = state
+        .cameras
+        .stream(camera_id)
+        .await
+        .ok_or_else(|| AppError::not_found(format!("Kamera {} tidak aktif", camera_id)))?;
 
     let stream = async_stream::stream! {
         loop {

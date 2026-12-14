@@ -1,25 +1,26 @@
 use std::error::Error;
-use std::time::{Duration, Instant};
 
 use image::{DynamicImage, ImageBuffer, Rgb};
 
 use crate::lpr::detection::{BoundingBox, YoloDetector};
+use crate::lpr::plate::normalize_plate;
 use crate::lpr::recognition::PaddleOcr;
-use crate::lpr::utils::{self, clean_numberplate};
+use crate::lpr::utils;
 
+/// Satu pembacaan plat: hasil normalisasi + teks mentah OCR + lokasi di frame.
 #[derive(Debug, Clone)]
-struct CachedPlateLocation {
-    bbox: BoundingBox,
-    last_seen: Instant,
+pub struct PlateCandidate {
+    pub plate: String,
+    pub raw: String,
+    /// Probabilitas per karakter pada `raw` (untuk menandai karakter ragu).
+    pub raw_scores: Vec<f32>,
+    pub confidence: f32,
+    pub bbox: BoundingBox,
 }
 
 pub struct LprPipeline {
     detector: YoloDetector,
     recognizer: PaddleOcr,
-
-    location_cache: Vec<CachedPlateLocation>,
-    corner_tolerance_px: f32,
-    idle_timeout: Duration,
 }
 
 impl LprPipeline {
@@ -33,9 +34,6 @@ impl LprPipeline {
         Ok(Self {
             detector,
             recognizer,
-            location_cache: Vec::new(),
-            corner_tolerance_px: 30.0,
-            idle_timeout: Duration::from_secs(30),
         })
     }
 
@@ -44,7 +42,8 @@ impl LprPipeline {
         frame: &[u8],
         width: u32,
         height: u32,
-    ) -> Result<Vec<(String, f32)>, Box<dyn Error>> {
+        roi: Option<crate::models::Roi>,
+    ) -> Result<Vec<PlateCandidate>, Box<dyn Error>> {
         let expected_len = (width as usize) * (height as usize) * 3;
         if frame.len() != expected_len {
             return Err("buffer length mismatch".into());
@@ -55,52 +54,59 @@ impl LprPipeline {
                 .ok_or("failed to construct image buffer from raw frame")?;
 
         let img = DynamicImage::ImageRgb8(img_buf);
+
+        // Zoom digital: hanya area ROI yang dianalisis. Ini menaikkan piksel plat di
+        // input 640 (crop jauh lebih padat) dan membuang gangguan di luar area.
+        // Tidak menambah informasi baru: plat yang < ambang tetap tidak terbaca.
+        let (offset_x, offset_y, img) = match roi {
+            Some(roi) => {
+                let (x, y, w, h) = roi.to_pixels(width, height);
+                if w == 0 || h == 0 {
+                    (0.0, 0.0, img)
+                } else {
+                    (x as f32, y as f32, img.crop_imm(x, y, w, h))
+                }
+            }
+            None => (0.0, 0.0, img),
+        };
+
         let bboxes = self.detector.detect(&img)?;
 
         let mut results = Vec::new();
-        let now = Instant::now();
 
-        self.location_cache
-            .retain(|c| now.duration_since(c.last_seen) < self.idle_timeout);
-
-        for bbox in &bboxes {
-            let mut is_parked = false;
-            for cached in &mut self.location_cache {
-                if Self::is_same_location(bbox, &cached.bbox, self.corner_tolerance_px) {
-                    cached.last_seen = now;
-                    cached.bbox = bbox.clone();
-                    is_parked = true;
-                    break;
-                }
-            }
-
-            if is_parked {
-                continue;
-            }
-
-            if let Some(processed_crop) = utils::prepare_ocr_crop(&img, bbox) {
-                if let Ok((text, confidence)) = self.recognizer.recognize(&processed_crop) {
-                    let cleaned: String = clean_numberplate(&text);
-
-                    if !cleaned.is_empty() {
-                        results.push((cleaned, confidence));
-
-                        self.location_cache.push(CachedPlateLocation {
-                            bbox: bbox.clone(),
-                            last_seen: now,
-                        });
+        for raw_bbox in &bboxes {
+            // bbox dari gambar yang sudah di-crop -> kembalikan ke koordinat frame penuh
+            let bbox = &BoundingBox {
+                x1: raw_bbox.x1 + offset_x,
+                y1: raw_bbox.y1 + offset_y,
+                x2: raw_bbox.x2 + offset_x,
+                y2: raw_bbox.y2 + offset_y,
+                score: raw_bbox.score,
+                class_id: raw_bbox.class_id,
+            };
+            if let Some(processed_crop) = utils::prepare_ocr_crop(&img, raw_bbox) {
+                if let Ok((text, scores)) = self.recognizer.recognize(&processed_crop) {
+                    let confidence = if scores.is_empty() {
+                        0.0
+                    } else {
+                        scores.iter().sum::<f32>() / scores.len() as f32
+                    };
+                    match normalize_plate(&text) {
+                        Some(cleaned) => {
+                            results.push(PlateCandidate {
+                                plate: cleaned,
+                                raw: text.clone(),
+                                raw_scores: scores.clone(),
+                                confidence,
+                                bbox: bbox.clone(),
+                            });
+                        }
+                        None => tracing::debug!("[LPR] OCR ditolak (bukan pola plat RI): {:?}", text),
                     }
                 }
             }
         }
 
         Ok(results)
-    }
-
-    fn is_same_location(b1: &BoundingBox, b2: &BoundingBox, tolerance: f32) -> bool {
-        (b1.x1 - b2.x1).abs() <= tolerance
-            && (b1.y1 - b2.y1).abs() <= tolerance
-            && (b1.x2 - b2.x2).abs() <= tolerance
-            && (b1.y2 - b2.y2).abs() <= tolerance
     }
 }

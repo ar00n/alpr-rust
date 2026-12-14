@@ -16,10 +16,123 @@ import {
 } from 'lucide-react';
 import type { PlateRead } from '@/lib/rust_api/schema';
 import { useGetSnapshot } from '@/lib/rust_api/schema';
+import { useCameras } from '@/lib/cameras';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
+import { Check, X, Download, CheckCircle2, XCircle } from 'lucide-react';
+
+type PlateReadWithCamera = PlateRead & {
+  camera_id?: number | null;
+  plate_raw?: string | null;
+  plate_crop?: string | null;
+  is_correct?: boolean | null;
+  corrected_plate?: string | null;
+  raw_scores?: string | null;
+};
+
+/** Tampilkan teks OCR mentah; karakter dengan probabilitas rendah ditandai merah. */
+function RawText({ raw, scoresJson }: { raw: string; scoresJson?: string | null }) {
+  let scores: number[] = [];
+  try {
+    const parsed = JSON.parse(scoresJson ?? '[]');
+    if (Array.isArray(parsed)) scores = parsed.map(Number);
+  } catch {
+    scores = [];
+  }
+
+  return (
+    <span className="block font-sans text-[10px] font-normal text-muted-foreground">
+      raw:{' '}
+      {raw.split('').map((char, i) => {
+        const score = scores[i];
+        const doubtful = typeof score === 'number' && score < 0.7;
+        return (
+          <span
+            key={`${char}-${i}`}
+            className={doubtful ? 'font-semibold text-destructive' : undefined}
+            title={typeof score === 'number' ? `${(score * 100).toFixed(0)}%` : undefined}
+          >
+            {char}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+async function verifyPlate(id: number, correct: boolean, corrected?: string) {
+  await AXIOS_INSTANCE.patch(`/api/history/${id}/verify`, {
+    correct,
+    corrected_plate: corrected ?? null,
+  });
+}
 
 function useSnapshot(snapshotImage: string) {
   const { data: image, isLoading } = useGetSnapshot(snapshotImage);
   return { image, isLoading };
+}
+
+function VerifyCell({
+  plate,
+  onDone,
+}: {
+  plate: PlateReadWithCamera;
+  onDone?: () => void;
+}) {
+  const verified = plate.is_correct !== null && plate.is_correct !== undefined;
+  const [busy, setBusy] = useState(false);
+
+  if (verified) {
+    return (
+      <span
+        className={`flex items-center gap-1.5 text-xs font-medium ${
+          plate.is_correct ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'
+        }`}
+        title={plate.corrected_plate ? `Seharusnya: ${plate.corrected_plate}` : undefined}
+      >
+        {plate.is_correct ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+        {plate.is_correct ? 'benar' : plate.corrected_plate ?? 'salah'}
+      </span>
+    );
+  }
+
+  const run = async (correct: boolean) => {
+    let corrected: string | undefined;
+    if (!correct) {
+      const input = window.prompt('Plat yang benar (mis. B 1234 XYZ):', plate.plate);
+      if (!input) return;
+      corrected = input;
+    }
+    setBusy(true);
+    try {
+      await verifyPlate(plate.id as number, correct, corrected);
+      onDone?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1">
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-7 gap-1 px-2 text-[11px] text-emerald-600"
+        disabled={busy}
+        onClick={() => run(true)}
+      >
+        <Check size={12} /> Benar
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-7 gap-1 px-2 text-[11px] text-destructive"
+        disabled={busy}
+        onClick={() => run(false)}
+      >
+        <X size={12} /> Koreksi
+      </Button>
+    </div>
+  );
 }
 
 function SnapshotImage({ snapshotImage }: { snapshotImage?: string | null }) {
@@ -74,6 +187,12 @@ function SnapshotImage({ snapshotImage }: { snapshotImage?: string | null }) {
 }
 
 interface HistoryProps {
+  cameraFilter?: string;
+  onCameraFilterChange?: (value: string) => void;
+  dateFrom?: string;
+  dateTo?: string;
+  onDateFromChange?: (value: string) => void;
+  onDateToChange?: (value: string) => void;
   plates: PlateRead[];
   page: number;
   totalPages: number;
@@ -88,6 +207,12 @@ interface HistoryProps {
 }
 
 export default function History({
+  cameraFilter = '',
+  onCameraFilterChange,
+  dateFrom = '',
+  dateTo = '',
+  onDateFromChange,
+  onDateToChange,
   plates,
   page,
   totalPages,
@@ -101,6 +226,9 @@ export default function History({
   onReload,
 }: HistoryProps) {
   const [searchInput, setSearchInput] = useState(search);
+  const { data: cameras } = useCameras();
+  const cameraName = (cameraId?: number | null) =>
+    cameras?.find((c) => c.id === cameraId)?.name ?? '-';
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -119,7 +247,57 @@ export default function History({
     <Card>
       <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 space-y-0">
         <CardTitle>Scan History</CardTitle>
-        <div className="relative w-full sm:w-64">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-2"
+            onClick={() => {
+              const token = localStorage.getItem('token');
+              fetch('/api/history/dataset', {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+              })
+                .then((r) => r.blob())
+                .then((blob) => {
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'plate-dataset.csv';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                });
+            }}
+          >
+            <Download className="h-4 w-4" />
+            Export dataset
+          </Button>
+          <select
+            value={cameraFilter}
+            onChange={(e) => onCameraFilterChange?.(e.target.value)}
+            className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
+          >
+            <option value="">Semua kamera</option>
+            {(cameras ?? []).map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <Input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => onDateFromChange?.(e.target.value)}
+            className="w-full sm:w-36"
+            title="Dari tanggal"
+          />
+          <Input
+            type="date"
+            value={dateTo}
+            onChange={(e) => onDateToChange?.(e.target.value)}
+            className="w-full sm:w-36"
+            title="Sampai tanggal"
+          />
+          <div className="relative w-full sm:w-56">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder="Search license plate..."
@@ -127,6 +305,7 @@ export default function History({
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
           />
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -155,7 +334,11 @@ export default function History({
           ) : plates.length > 0 ? (
             plates.map((p) => (
               <div key={p.id} className="p-3 border rounded-lg flex items-center gap-3 bg-card shadow-sm">
-                <SnapshotImage snapshotImage={p.snapshot_image} />
+                <SnapshotImage
+                  snapshotImage={
+                    (p as PlateReadWithCamera).plate_crop ?? p.snapshot_image
+                  }
+                />
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-base font-bold truncate">{p.plate}</span>
@@ -164,6 +347,9 @@ export default function History({
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">
+                    {(p as PlateReadWithCamera).camera_id
+                      ? `${cameraName((p as PlateReadWithCamera).camera_id)} · `
+                      : ''}
                     {new Date(p.timestamp).toLocaleString()}
                   </p>
                 </div>
@@ -183,14 +369,16 @@ export default function History({
               <TableRow>
                 <TableHead>Snapshot</TableHead>
                 <TableHead>Plate Number</TableHead>
+                <TableHead>Camera</TableHead>
                 <TableHead>Confidence</TableHead>
                 <TableHead>Timestamp</TableHead>
+                <TableHead>Verifikasi</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isError ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center h-32 text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center h-32 text-muted-foreground">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <div className="flex items-center gap-2 text-destructive font-medium">
                         <AlertCircle className="h-5 w-5" />
@@ -207,7 +395,7 @@ export default function History({
                 </TableRow>
               ) : isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center h-24 text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center h-24 text-muted-foreground">
                     <div className="flex items-center justify-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin text-primary" />
                       Loading page data...
@@ -218,9 +406,33 @@ export default function History({
                 plates.map((p) => (
                   <TableRow key={p.id}>
                     <TableCell>
-                      <SnapshotImage snapshotImage={p.snapshot_image} />
+                      <SnapshotImage
+                  snapshotImage={
+                    (p as PlateReadWithCamera).plate_crop ?? p.snapshot_image
+                  }
+                />
                     </TableCell>
-                    <TableCell className="font-mono text-lg font-bold">{p.plate}</TableCell>
+                    <TableCell
+                      className="font-mono text-lg font-bold"
+                      title={
+                        (p as PlateReadWithCamera).plate_raw &&
+                        (p as PlateReadWithCamera).plate_raw !== p.plate
+                          ? `OCR mentah: ${(p as PlateReadWithCamera).plate_raw}`
+                          : undefined
+                      }
+                    >
+                      {p.plate}
+                      {(p as PlateReadWithCamera).plate_raw &&
+                        (p as PlateReadWithCamera).plate_raw !== p.plate && (
+                          <RawText
+                            raw={(p as PlateReadWithCamera).plate_raw as string}
+                            scoresJson={(p as PlateReadWithCamera).raw_scores}
+                          />
+                        )}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {cameraName((p as PlateReadWithCamera).camera_id)}
+                    </TableCell>
                     <TableCell>
                       <Badge variant={p.confidence >= 0.9 ? 'default' : 'secondary'}>
                         {(p.confidence * 100).toFixed(1)}%
@@ -229,11 +441,14 @@ export default function History({
                     <TableCell className="text-muted-foreground">
                       {new Date(p.timestamp).toLocaleString()}
                     </TableCell>
+                    <TableCell>
+                      <VerifyCell plate={p as PlateReadWithCamera} onDone={onReload} />
+                    </TableCell>
                   </TableRow>
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center h-24 text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center h-24 text-muted-foreground">
                     No results found.
                   </TableCell>
                 </TableRow>
