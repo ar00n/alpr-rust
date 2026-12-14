@@ -67,9 +67,16 @@ fn prepare_payload(
 }
 
 async fn to_response(state: &AppState, camera: Camera) -> CameraResponse {
+    let running = state.cameras.running(camera.id).await;
+    let age = state.cameras.last_frame_age(camera.id).await;
+    let (warn, restart) = crate::handlers::health::thresholds();
+    let metrics = crate::metrics::camera(camera.id);
+    let status = crate::metrics::camera_status(&metrics, running, age, warn, restart);
+
     CameraResponse {
-        running: state.cameras.running(camera.id).await,
-        last_frame_age_secs: state.cameras.last_frame_age(camera.id).await,
+        running,
+        status: status.to_string(),
+        last_frame_age_secs: age,
         camera,
     }
 }

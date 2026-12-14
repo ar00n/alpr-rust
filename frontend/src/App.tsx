@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
-import { Activity, History as HistoryIcon, Settings as SettingsIcon, Car, LogOut, Zap } from 'lucide-react';
+import { Activity, History as HistoryIcon, Settings as SettingsIcon, Car, LogOut, Zap, Gauge } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import {
@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { RtspSetupModal } from './components/RtspSetupModal';
 import CustomActions from './components/CustomActions';
+import Diagnostics from './components/Diagnostics';
 
 export default function App() {
   const { isAdmin, logout, token } = useAuthStore();
@@ -241,7 +242,7 @@ export default function App() {
           {/* h-auto! wajib: varian group-data-horizontal/tabs:h-8 di tabs.tsx lebih
               spesifik dari h-auto, sehingga tanpa ! tinggi list terkunci 32px dan
               trigger (39px) terpotong oleh overflow-x-auto di wrapper ini. */}
-          <TabsList className={`w-full min-w-[360px] sm:min-w-0 grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-3'} h-auto! p-1`}>
+          <TabsList className={`w-full min-w-[360px] sm:min-w-0 grid ${isAdmin ? 'grid-cols-6' : 'grid-cols-3'} h-auto! p-1`}>
             <TabsTrigger value="live" className="gap-1.5 sm:gap-2 py-2 px-2 sm:px-3 text-xs sm:text-sm">
               <Activity className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span className="truncate">Live View</span>
@@ -258,6 +259,12 @@ export default function App() {
               <TabsTrigger value="actions" className="gap-1.5 sm:gap-2 py-2 px-2 sm:px-3 text-xs sm:text-sm">
                 <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span className="truncate">Actions</span>
+              </TabsTrigger>
+            )}
+            {isAdmin && (
+              <TabsTrigger value="diagnostics" className="gap-1.5 sm:gap-2 py-2 px-2 sm:px-3 text-xs sm:text-sm">
+                <Gauge className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="truncate">Diagnostics</span>
               </TabsTrigger>
             )}
             {isAdmin && (
@@ -313,6 +320,11 @@ export default function App() {
         {isAdmin && (
           <TabsContent value="actions">
             <CustomActions />
+          </TabsContent>
+        )}
+        {isAdmin && (
+          <TabsContent value="diagnostics">
+            <Diagnostics />
           </TabsContent>
         )}
         {isAdmin && (

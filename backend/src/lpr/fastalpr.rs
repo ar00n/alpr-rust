@@ -43,7 +43,7 @@ impl FastAlprClient {
         &self,
         jpeg: Vec<u8>,
         offset: (f32, f32),
-    ) -> Result<Vec<PlateCandidate>, String> {
+    ) -> Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> {
         let raw = self
             .client
             .post(format!("{}/detect", self.url.trim_end_matches('/')))
@@ -64,13 +64,17 @@ impl FastAlprClient {
 
         let (ox, oy) = offset;
         let mut out = Vec::new();
+        let mut counters = crate::metrics::EngineCounters::default();
 
         for plate in response.plates {
+            counters.ocr_attempted += 1;
             // Teks dari sidecar masih mentah; hanya yang berbentuk plat RI dipakai.
             let Some(normalized) = crate::lpr::plate::normalize_plate(&plate.text) else {
+                counters.normalize_rejected += 1;
                 tracing::debug!("[FASTALPR] ditolak (bukan plat RI): {:?}", plate.text);
                 continue;
             };
+            counters.ocr_ok += 1;
 
             let score = if plate.confidence > 0.0 {
                 plate.confidence
@@ -94,7 +98,7 @@ impl FastAlprClient {
             });
         }
 
-        Ok(out)
+        Ok((out, counters))
     }
 }
 

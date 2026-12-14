@@ -18,10 +18,17 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
         .is_ok();
 
     let (total, running, stale) = state.cameras.summary().await;
+    let (warn_secs, restart_secs) = thresholds();
 
-    let status = if !db_ok {
+    let cameras = state.cameras.list_statuses(warn_secs, restart_secs).await;
+    let offline = cameras.iter().filter(|c| c.status == "offline").count();
+    let degraded = cameras.iter().filter(|c| c.status == "degraded").count();
+
+    let status = if !db_ok || offline > 0 {
         "degraded"
     } else if total > 0 && running == 0 {
+        "degraded"
+    } else if degraded > 0 {
         "degraded"
     } else {
         "ok"
@@ -34,7 +41,14 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
         Json(serde_json::json!({
             "status": status,
             "db": db_ok,
-            "cameras": { "total": total, "running": running, "stale": stale },
+            "cameras": {
+                "total": total,
+                "running": running,
+                "stale": stale,
+                "offline": offline,
+                "degraded": degraded,
+                "detail": cameras,
+            },
             "metrics": crate::metrics::snapshot(),
         })),
     )
@@ -49,4 +63,17 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 )]
 pub async fn stats() -> Json<serde_json::Value> {
     Json(crate::metrics::snapshot())
+}
+
+/// Ambang status kamera (detik). Bisa diatur lewat env.
+pub fn thresholds() -> (u64, u64) {
+    let warn = std::env::var("RTSP_STALE_WARNING_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(15);
+    let restart = std::env::var("RTSP_STALE_RESTART_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30);
+    (warn, restart.max(warn + 1))
 }

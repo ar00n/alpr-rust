@@ -55,6 +55,15 @@ manusia → dataset latih.
 - **Export dataset CSV** (`file,label,plate_ocr,plate_raw`) dari baris yang sudah
   diverifikasi → siap dipakai retrain model OCR.
 
+### Observability
+- **Tab Diagnostics** (admin): status per kamera (`healthy/degraded/offline/disabled/starting`),
+  FPS konfigurasi/nyata/inferensi, drop %, latency rata-rata & P95, queue latency,
+  frame/plat terakhir, jumlah reconnect, error terakhir (kredensial diredaksi),
+  funnel deteksi 14 tahap, CPU/RAM/disk, ukuran DB & snapshot, uptime.
+- `GET /api/health` (publik) dan `GET /api/stats` (admin) memberi data yang sama dalam JSON.
+- **Watchdog RTSP**: kamera yang frame-nya basi direstart otomatis dengan exponential
+  backoff, tanpa mengganggu kamera lain.
+
 ### Keamanan & operasional
 - Rate limit login (5 percobaan / 5 menit per username).
 - **Paksa ganti password default**: selama akun masih memakai `admin`/`admin`,
@@ -143,6 +152,9 @@ mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key
 | `CORS_ALLOWED_ORIGINS` | (kosong) | Daftar origin dipisah koma; kosong = hanya same-origin |
 | `PLATE_DETECTOR_MODEL` / `PLATE_OCR_MODEL` / `PLATE_OCR_DICT` | lihat tabel model | Ganti model tanpa build |
 | `ENCRYPTION_KEY` | (file di `data/keys/`) | Kunci AES-256 (Base64) untuk kredensial RTSP & secret action |
+| `RTSP_STALE_WARNING_SECS` | `15` | Umur frame yang dianggap lambat (status `degraded`) |
+| `RTSP_STALE_RESTART_SECS` | `30` | Umur frame yang memicu restart pipeline oleh watchdog |
+| `RTSP_RECONNECT_INITIAL_SECS` / `RTSP_RECONNECT_MAX_SECS` | `1` / `30` | Backoff reconnect GStreamer |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,
 > kredensial kamera tidak bisa didekripsi dan harus diisi ulang.

@@ -106,13 +106,16 @@ pub fn start_lpr_system(
                 break;
             };
 
-            crate::metrics::bump(&crate::metrics::INFERENCES);
+            let queue_latency_ms = frame.enqueued_at.elapsed().as_millis() as u64;
+            crate::metrics::on_submitted(camera_id);
 
             let Ok(map) = frame.buffer.map_readable() else {
                 break;
             };
 
-            let results: Result<Vec<PlateCandidate>, String> = match &mut engine {
+            let started = std::time::Instant::now();
+            let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> =
+                match &mut engine {
                 Engine::Local(pipeline) => {
                     let out = pipeline
                         .recognize_plate_from_rgb(
@@ -143,11 +146,17 @@ pub fn start_lpr_system(
                 }
             };
 
+            let processing_latency_ms = started.elapsed().as_millis() as u64;
+            crate::metrics::on_processed(camera_id, queue_latency_ms, processing_latency_ms);
+
             match results {
-                Ok(results) => {
+                Ok((results, counters)) => {
+                    crate::metrics::on_candidates(camera_id, results.len() as u64, &counters);
+
                     for candidate in results {
                         let (plate, confidence) = (candidate.plate, candidate.confidence);
                         if confidence < config_rx_w1.borrow().min_confidence {
+                            crate::metrics::on_conf_rejected(camera_id);
                             tracing::debug!(
                                 "⚠️ Low confidence plate read: {} ({:.2}) from camera {}",
                                 plate,
@@ -159,12 +168,14 @@ pub fn start_lpr_system(
 
                         let key = (camera_id, plate.clone());
                         if debounce_cache.get(&key).is_some() {
+                            crate::metrics::on_duplicate(camera_id);
                             continue;
                         }
 
                         let seen = votes.get(&key).unwrap_or(0) + 1;
                         votes.insert(key.clone(), seen);
                         if seen < min_votes {
+                            crate::metrics::on_vote_pending(camera_id);
                             tracing::debug!(
                                 "[LPR] {} vote {}/{} (kamera {})",
                                 plate,
@@ -176,7 +187,7 @@ pub fn start_lpr_system(
                         }
 
                         debounce_cache.insert(key, ());
-                        crate::metrics::bump(&crate::metrics::PLATES_LOGGED);
+                        crate::metrics::on_vote_confirmed(camera_id);
 
                         let (x1, y1, x2, y2) = (
                             candidate.bbox.x1,
@@ -201,7 +212,10 @@ pub fn start_lpr_system(
                         }
                     }
                 }
-                Err(e) => tracing::error!("⚠️ Inference Error: {}", e),
+                Err(e) => {
+                    crate::metrics::on_error(camera_id, &e);
+                    tracing::error!("⚠️ Inference Error (camera {}): {}", camera_id, e);
+                }
             }
         }
     });
@@ -233,9 +247,16 @@ pub fn start_lpr_system(
                         )
                         .await;
 
-                        if let Some(plate_read) =
-                            db::log_read(&event_for_db, snapshot_path, crop_path, &db_for_db).await
-                        {
+                        let read = db::log_read(
+                            &event_for_db,
+                            snapshot_path,
+                            crop_path,
+                            &db_for_db,
+                        )
+                        .await;
+                        crate::metrics::on_persist(event_for_db.camera_id, read.is_some());
+
+                        if let Some(plate_read) = read {
                             let _ = plate_tx_clone.send(plate_read);
                         }
 

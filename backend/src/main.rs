@@ -126,6 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for camera in &db_cameras {
         cameras.sync(camera).await;
     }
+    cameras.spawn_watchdog(shutdown_tx.clone());
     tracing::info!(
         "📷 {} kamera terdaftar, {} aktif",
         db_cameras.len(),

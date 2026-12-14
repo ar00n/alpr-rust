@@ -88,6 +88,7 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .routes(routes!(handlers::test_custom_action))
         .routes(routes!(handlers::health::stats))
+        .routes(routes!(handlers::diagnostics))
         .routes(routes!(
             handlers::create_display_key,
             handlers::get_display_key,

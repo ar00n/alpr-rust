@@ -2,12 +2,15 @@
 //!
 //! Satu `CameraHandle` per kamera aktif. Menghapus handle = men-drop sender
 //! `watch`/`broadcast`, yang membuat task ingest kamera itu selesai sendiri.
+//! Watchdog memantau umur frame dan merestart pipeline kamera yang membeku
+//! (dengan exponential backoff) tanpa mengganggu kamera lain.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 
 use crate::models::{Camera, CameraConfig, Roi, VideoFrame};
@@ -29,6 +32,26 @@ pub struct CameraHandle {
     jpeg_tx: broadcast::Sender<Option<axum::body::Bytes>>,
     /// Epoch detik frame terakhir yang berhasil diterima dari kamera.
     last_frame: Arc<AtomicU64>,
+    /// Konfigurasi terakhir (dipakai watchdog untuk restart).
+    camera: Camera,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraStatus {
+    pub id: i64,
+    pub name: String,
+    pub status: &'static str,
+    pub frame_age_secs: Option<u64>,
+    pub reconnects: u64,
+    pub drop_pct: f64,
+}
+
+#[derive(Default)]
+struct BackoffState {
+    next_restart: Option<Instant>,
+    delay_secs: u64,
+    /// Kapan terakhir kali watchdog merestart kamera ini (epoch detik).
+    restarted_at: u64,
 }
 
 pub struct CameraSupervisor {
@@ -37,6 +60,7 @@ pub struct CameraSupervisor {
     shutdown_tx: broadcast::Sender<()>,
     /// Untuk mendekripsi kredensial RTSP milik kamera.
     encryption_key: Vec<u8>,
+    backoff: RwLock<HashMap<i64, BackoffState>>,
 }
 
 impl CameraSupervisor {
@@ -50,6 +74,7 @@ impl CameraSupervisor {
             frame_tx,
             shutdown_tx,
             encryption_key,
+            backoff: RwLock::new(HashMap::new()),
         }
     }
 
@@ -94,6 +119,8 @@ impl CameraSupervisor {
             }
         });
 
+        crate::metrics::set_fps(camera_id, camera.fps.max(1) as u64);
+
         // Handle lama (kalau ada) di-drop di sini -> task lamanya berhenti.
         self.handles.write().await.insert(
             camera_id,
@@ -101,6 +128,7 @@ impl CameraSupervisor {
                 config_tx,
                 jpeg_tx,
                 last_frame,
+                camera: camera.clone(),
             },
         );
     }
@@ -120,7 +148,15 @@ impl CameraSupervisor {
         }
     }
 
+    /// Hentikan ingest satu kamera (dan lupakan state backoff-nya).
     pub async fn stop(&self, camera_id: i64) {
+        self.drop_handle(camera_id).await;
+        self.backoff.write().await.remove(&camera_id);
+        crate::metrics::forget(camera_id);
+    }
+
+    /// Hentikan handle tanpa menyentuh metrik/backoff (dipakai restart watchdog).
+    async fn drop_handle(&self, camera_id: i64) {
         self.handles.write().await.remove(&camera_id);
     }
 
@@ -158,9 +194,136 @@ impl CameraSupervisor {
         (handles.len(), handles.len(), stale)
     }
 
+    /// Status operasional tiap kamera — bukan hanya "handle masih ada".
+    pub async fn list_statuses(&self, warn_secs: u64, restart_secs: u64) -> Vec<CameraStatus> {
+        let handles = self.handles.read().await;
+        let now = now_secs();
+
+        handles
+            .iter()
+            .map(|(id, handle)| {
+                let age = Some(now.saturating_sub(handle.last_frame.load(Ordering::Relaxed)));
+                let metrics = crate::metrics::camera(*id);
+                let status =
+                    crate::metrics::camera_status(&metrics, true, age, warn_secs, restart_secs);
+                let frames = metrics.frames_in.load(Ordering::Relaxed).max(1);
+                let dropped = metrics.frames_dropped.load(Ordering::Relaxed);
+
+                CameraStatus {
+                    id: *id,
+                    name: handle.camera.name.clone(),
+                    status,
+                    frame_age_secs: age,
+                    reconnects: metrics.reconnects.load(Ordering::Relaxed),
+                    drop_pct: (dropped as f64 * 100.0 / frames as f64 * 100.0).round() / 100.0,
+                }
+            })
+            .collect()
+    }
+
+    /// Satu iterasi watchdog: restart pipeline kamera yang frame-nya basi.
+    /// Exponential backoff per kamera, jadi tidak ada restart loop.
+    pub async fn watchdog_once(&self, warn_secs: u64, restart_secs: u64) -> Vec<i64> {
+        let candidates: Vec<(i64, Camera, u64)> = {
+            let handles = self.handles.read().await;
+            let now = now_secs();
+            handles
+                .iter()
+                .map(|(id, handle)| {
+                    let age = now.saturating_sub(handle.last_frame.load(Ordering::Relaxed));
+                    (*id, handle.camera.clone(), age)
+                })
+                .filter(|(_, camera, age)| camera.enabled && *age > restart_secs)
+                .collect()
+        };
+
+        let mut restarted = Vec::new();
+
+        for (id, camera, age) in candidates {
+            let delay_secs = {
+                let mut backoff = self.backoff.write().await;
+                let state = backoff.entry(id).or_default();
+                let now = Instant::now();
+
+                if let Some(next) = state.next_restart {
+                    if now < next {
+                        continue;
+                    }
+                }
+
+                state.delay_secs = if state.delay_secs == 0 {
+                    restart_secs.clamp(5, 30)
+                } else {
+                    (state.delay_secs * 2).min(300)
+                };
+                state.next_restart = Some(now + Duration::from_secs(state.delay_secs));
+                state.restarted_at = now_secs();
+                state.delay_secs
+            };
+
+            tracing::warn!(
+                "[CAM {}] frame basi {}s (batas {}s) -> restart pipeline (backoff {}s)",
+                id,
+                age,
+                restart_secs,
+                delay_secs
+            );
+
+            crate::metrics::on_reconnect(id);
+            self.drop_handle(id).await;
+            self.start(&camera).await;
+            restarted.push(id);
+        }
+
+        // Reset backoff HANYA kalau kamera benar-benar mengirim frame setelah
+        // restart terakhir — supaya backoff tidak ter-reset oleh start yang baru.
+        {
+            let handles = self.handles.read().await;
+            let now = now_secs();
+            let mut backoff = self.backoff.write().await;
+
+            for (id, handle) in handles.iter() {
+                let age = now.saturating_sub(handle.last_frame.load(Ordering::Relaxed));
+                let Some(state) = backoff.get(id) else { continue };
+                let last_frame_at = crate::metrics::camera(*id)
+                    .last_frame_at
+                    .load(Ordering::Relaxed);
+
+                if age <= warn_secs && last_frame_at >= state.restarted_at {
+                    backoff.remove(id);
+                }
+            }
+        }
+
+        restarted
+    }
+
+    /// Jalankan watchdog berkala sampai proses berhenti.
+    pub fn spawn_watchdog(self: &Arc<Self>, shutdown_tx: broadcast::Sender<()>) {
+        let supervisor = self.clone();
+        let mut shutdown_rx = shutdown_tx.subscribe();
+
+        tokio::spawn(async move {
+            let (warn_secs, restart_secs) = crate::handlers::health::thresholds();
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            ticker.tick().await; // buang tick pertama
+
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        let restarted = supervisor.watchdog_once(warn_secs, restart_secs).await;
+                        if !restarted.is_empty() {
+                            tracing::warn!("[WATCHDOG] kamera direstart: {:?}", restarted);
+                        }
+                    }
+                    _ = shutdown_rx.recv() => return,
+                }
+            }
+        });
+    }
+
     /// Kamera aktif dengan id terkecil (dipakai `/api/stream` tanpa parameter).
     pub async fn first_running(&self) -> Option<i64> {
         self.handles.read().await.keys().min().copied()
     }
-
 }

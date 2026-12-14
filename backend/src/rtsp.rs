@@ -45,6 +45,22 @@ pub async fn validate_rtsp_url(url: String, timeout_secs: u64) -> Result<(), Str
 /// Satu task per kamera: RTSP -> decode -> videorate -> 2 appsink.
 /// Frame JPEG dikirim ke `jpeg_tx` (live view), frame RGB ke `frame_tx` (antrean
 /// inferensi bersama semua kamera).
+fn reconnect_delay(attempt: u32) -> Duration {
+    let initial = std::env::var("RTSP_RECONNECT_INITIAL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let max = std::env::var("RTSP_RECONNECT_MAX_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30)
+        .max(initial);
+
+    let factor = 1u64 << attempt.min(6);
+    Duration::from_secs((initial.saturating_mul(factor)).min(max))
+}
+
 pub async fn start_rtsp_ingest(
     camera_id: i64,
     jpeg_tx: broadcast::Sender<Option<axum::body::Bytes>>,
@@ -54,6 +70,8 @@ pub async fn start_rtsp_ingest(
     last_frame: Arc<AtomicU64>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     gstreamer::init()?;
+
+    let mut attempt: u32 = 0;
 
     loop {
         let (rtsp_url, fps) = {
@@ -81,8 +99,12 @@ pub async fn start_rtsp_ingest(
             Err(e) => {
                 tracing::error!("[CAM {}] Failed to launch pipeline: {}. Retrying in 1s...", camera_id, e);
                 let _ = jpeg_tx.send(None);
+                crate::metrics::on_error(camera_id, "gagal membuat pipeline");
+                let delay = reconnect_delay(attempt);
+                attempt = attempt.saturating_add(1);
+                crate::metrics::on_reconnect(camera_id);
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                    _ = tokio::time::sleep(delay) => continue,
                     _ = shutdown_rx.recv() => return Ok(()),
                 }
             }
@@ -180,19 +202,20 @@ pub async fn start_rtsp_ingest(
                         buffer: buffer.to_owned(),
                         width,
                         height,
+                        enqueued_at: std::time::Instant::now(),
                     };
 
-                    crate::metrics::bump(&crate::metrics::FRAMES_IN);
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
                     last_frame_cb.store(now, Ordering::Relaxed);
+                    crate::metrics::on_frame(camera_id);
 
                     // Antrean penuh = detektor masih sibuk. Frame dibuang, bukan menumpuk:
                     // frame terbaru selalu lebih berguna untuk plat yang bergerak.
                     if frame_tx_clone.try_send((camera_id, roi, frame)).is_err() {
-                        crate::metrics::bump(&crate::metrics::FRAMES_DROPPED);
+                        crate::metrics::on_drop(camera_id);
                     }
 
                     Ok(gstreamer::FlowSuccess::Ok)
@@ -201,10 +224,14 @@ pub async fn start_rtsp_ingest(
         );
 
         if let Err(err) = pipeline.set_state(gstreamer::State::Playing) {
-            tracing::error!("[CAM {}] Failed to set pipeline to Playing: {}. Retrying...", camera_id, err);
+            tracing::error!("[CAM {}] Failed to set pipeline to Playing: {}", camera_id, err);
+            crate::metrics::on_error(camera_id, &format!("set_state: {err}"));
             stop_pipeline(&pipeline, &jpeg_tx);
+            let delay = reconnect_delay(attempt);
+            attempt = attempt.saturating_add(1);
+            crate::metrics::on_reconnect(camera_id);
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                _ = tokio::time::sleep(delay) => continue,
                 _ = shutdown_rx.recv() => return Ok(()),
             }
         }
@@ -218,7 +245,9 @@ pub async fn start_rtsp_ingest(
                     let Some(msg) = msg else { break };
                     match msg.view() {
                         gstreamer::MessageView::Error(err) => {
-                            tracing::error!("[CAM {}] GStreamer error: {} ({:?})", camera_id, err.error(), err.debug());
+                            let message = format!("{} ({:?})", err.error(), err.debug());
+                            tracing::error!("[CAM {}] GStreamer error: {}", camera_id, crate::metrics::sanitize_error(&message));
+                            crate::metrics::on_error(camera_id, &message);
                             break;
                         }
                         gstreamer::MessageView::Eos(..) => {
@@ -267,8 +296,19 @@ pub async fn start_rtsp_ingest(
         tracing::warn!("[CAM {}] Stream ended/failed or config changed. Cleaning up...", camera_id);
         stop_pipeline(&pipeline, &jpeg_tx);
 
+        // Kalau frame sempat mengalir, mulai lagi dengan backoff awal.
+        let frames_fresh = crate::metrics::frame_age_secs(camera_id)
+            .map(|age| age <= 5)
+            .unwrap_or(false);
+        if frames_fresh {
+            attempt = 0;
+        }
+        let delay = reconnect_delay(attempt);
+        attempt = attempt.saturating_add(1);
+        crate::metrics::on_reconnect(camera_id);
+
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+            _ = tokio::time::sleep(delay) => continue,
             _ = shutdown_rx.recv() => return Ok(()),
         }
     }

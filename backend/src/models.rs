@@ -114,6 +114,8 @@ pub struct CameraResponse {
     pub running: bool,
     /// Umur frame terakhir (detik). None kalau kamera tidak berjalan.
     pub last_frame_age_secs: Option<u64>,
+    /// healthy | degraded | offline | disabled | starting
+    pub status: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -230,6 +232,8 @@ pub struct VideoFrame {
     pub buffer: gstreamer::Buffer,
     pub width: u32,
     pub height: u32,
+    /// Kapan frame diterima dari GStreamer (dipakai untuk queue_latency_ms).
+    pub enqueued_at: std::time::Instant,
 }
 
 #[derive(Clone, Debug)]

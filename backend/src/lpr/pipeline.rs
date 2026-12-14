@@ -37,13 +37,14 @@ impl LprPipeline {
         })
     }
 
+    /// Mengembalikan kandidat plat + counter funnel engine (OCR/penolakan normalisasi).
     pub fn recognize_plate_from_rgb(
         &mut self,
         frame: &[u8],
         width: u32,
         height: u32,
         roi: Option<crate::models::Roi>,
-    ) -> Result<Vec<PlateCandidate>, Box<dyn Error>> {
+    ) -> Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), Box<dyn Error>> {
         let expected_len = (width as usize) * (height as usize) * 3;
         if frame.len() != expected_len {
             return Err("buffer length mismatch".into());
@@ -73,6 +74,7 @@ impl LprPipeline {
         let bboxes = self.detector.detect(&img)?;
 
         let mut results = Vec::new();
+        let mut counters = crate::metrics::EngineCounters::default();
 
         for raw_bbox in &bboxes {
             // bbox dari gambar yang sudah di-crop -> kembalikan ke koordinat frame penuh
@@ -85,7 +87,9 @@ impl LprPipeline {
                 class_id: raw_bbox.class_id,
             };
             if let Some(processed_crop) = utils::prepare_ocr_crop(&img, raw_bbox) {
+                counters.ocr_attempted += 1;
                 if let Ok((text, scores)) = self.recognizer.recognize(&processed_crop) {
+                    counters.ocr_ok += 1;
                     let confidence = if scores.is_empty() {
                         0.0
                     } else {
@@ -101,12 +105,15 @@ impl LprPipeline {
                                 bbox: bbox.clone(),
                             });
                         }
-                        None => tracing::debug!("[LPR] OCR ditolak (bukan pola plat RI): {:?}", text),
+                        None => {
+                            counters.normalize_rejected += 1;
+                            tracing::debug!("[LPR] OCR ditolak (bukan pola plat RI): {:?}", text)
+                        }
                     }
                 }
             }
         }
 
-        Ok(results)
+        Ok((results, counters))
     }
 }

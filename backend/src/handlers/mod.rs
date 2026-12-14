@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod allow_list;
 pub mod cameras;
+pub mod diagnostics;
 pub mod display_key;
 pub mod health;
 pub mod plates;
@@ -13,6 +14,7 @@ pub mod ws;
 pub use actions::*;
 pub use allow_list::*;
 pub use cameras::*;
+pub use diagnostics::*;
 pub use display_key::*;
 pub use plates::*;
 pub use settings::*;
