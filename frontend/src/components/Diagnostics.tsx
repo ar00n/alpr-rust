@@ -24,6 +24,8 @@ interface CameraStatus {
 }
 
 interface CameraMetrics {
+  frame_width: number;
+  frame_height: number;
   fps_configured: number;
   fps_actual: number;
   fps_inference: number;
@@ -213,6 +215,7 @@ export default function Diagnostics() {
               <TableRow>
                 <TableHead>Kamera</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Resolusi</TableHead>
                 <TableHead>FPS (set / nyata / inferensi)</TableHead>
                 <TableHead>Drop</TableHead>
                 <TableHead>Latency avg / p95</TableHead>
@@ -237,6 +240,11 @@ export default function Diagnostics() {
                       >
                         {camera.status}
                       </span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {metrics && metrics.frame_width
+                        ? `${metrics.frame_width}×${metrics.frame_height}`
+                        : '—'}
                     </TableCell>
                     <TableCell className="font-mono text-xs">
                       {metrics
@@ -271,7 +279,7 @@ export default function Diagnostics() {
               })}
               {(data?.cameras.length ?? 0) === 0 && (
                 <TableRow>
-                  <TableCell colSpan={10} className="h-20 text-center text-muted-foreground">
+                  <TableCell colSpan={11} className="h-20 text-center text-muted-foreground">
                     Belum ada kamera berjalan.
                   </TableCell>
                 </TableRow>

@@ -95,6 +95,8 @@ pub struct CameraMetrics {
     pub reconnects: AtomicU64,
     pub consecutive_failures: AtomicU64,
     pub fps_configured: AtomicU64,
+    /// (width << 32) | height, diisi dari frame terakhir.
+    pub frame_size: AtomicU64,
     // timestamps (epoch detik; 0 = belum pernah)
     pub last_frame_at: AtomicU64,
     pub last_inference_at: AtomicU64,
@@ -226,6 +228,12 @@ pub fn on_error(camera_id: i64, message: &str) {
     }
 }
 
+pub fn set_frame_size(camera_id: i64, width: u32, height: u32) {
+    camera(camera_id)
+        .frame_size
+        .store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
+}
+
 pub fn set_fps(camera_id: i64, fps: u64) {
     camera(camera_id)
         .fps_configured
@@ -338,6 +346,9 @@ pub fn camera_json(id: i64, metrics: &CameraMetrics) -> Value {
     let dropped = metrics.frames_dropped.load(Ordering::Relaxed);
     let (avg_ms, p95_ms, max_ms) = latency_stats(&metrics.latency_ms);
     let (queue_avg, queue_p95, queue_max) = latency_stats(&metrics.queue_latency_ms);
+    let size = metrics.frame_size.load(Ordering::Relaxed);
+    let (frame_width, frame_height) = ((size >> 32) as u32, (size & 0xffff_ffff) as u32);
+
     let last_error = metrics
         .last_error
         .read()
@@ -348,6 +359,8 @@ pub fn camera_json(id: i64, metrics: &CameraMetrics) -> Value {
     json!({
         "camera_id": id,
         "fps_configured": metrics.fps_configured.load(Ordering::Relaxed),
+        "frame_width": frame_width,
+        "frame_height": frame_height,
         "fps_actual": round2(rate_per_sec(&metrics.arrivals, FPS_WINDOW_SECS)),
         "fps_inference": round2(rate_per_sec(&metrics.inference_marks, FPS_WINDOW_SECS)),
         "frames_in": frames_in,

@@ -211,6 +211,7 @@ pub async fn start_rtsp_ingest(
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
                     last_frame_cb.store(now, Ordering::Relaxed);
+                    crate::metrics::set_frame_size(camera_id, width, height);
                     crate::metrics::on_frame(camera_id);
 
                     // Antrean penuh = detektor masih sibuk. Frame dibuang, bukan menumpuk:
