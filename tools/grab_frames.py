@@ -69,7 +69,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8080")
     ap.add_argument("--camera", type=int, required=True)
-    ap.add_argument("--token", required=True)
+    auth = ap.add_mutually_exclusive_group(required=True)
+    auth.add_argument("--token", help="JWT (Authorization: Bearer …)")
+    auth.add_argument("--display-key", dest="display_key", help="display key kios (X-Display-Key)")
     ap.add_argument("--out", default="/frames")
     ap.add_argument("--minutes", type=float, default=30)
     ap.add_argument("--min-motion", type=float, default=4.0, help="ambang gerakan (0-255)")
@@ -82,42 +84,52 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     url = f"{args.url}/api/stream?camera_id={args.camera}"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {args.token}"})
+    if args.display_key:
+        req = urllib.request.Request(url, headers={"X-Display-Key": args.display_key})
+    else:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {args.token}"})
 
     saved, seen, motion_frames = 0, 0, 0
     background = None
     started = time.time()
+    deadline = started + args.minutes * 60
 
     print(f"merekam {url} selama {args.minutes} menit (motion > {args.min_motion}) -> {out}")
-    try:
-        with urllib.request.urlopen(req, timeout=15) as stream:
-            for jpeg in frames_from_stream(stream, args.minutes * 60):
-                seen += 1
-                try:
-                    small = thumb(jpeg)
-                except Exception:
-                    continue
 
-                if background is None:
-                    background = small
-                    continue
+    # Stream bisa putus (backend restart / kamera reconnect) -> sambung ulang
+    # sampai durasi habis, tanpa kehilangan background motion.
+    while time.time() < deadline and saved < args.max_saves:
+        remaining = max(1.0, deadline - time.time())
+        try:
+            with urllib.request.urlopen(req, timeout=15) as stream:
+                for jpeg in frames_from_stream(stream, remaining):
+                    seen += 1
+                    try:
+                        small = thumb(jpeg)
+                    except Exception:
+                        continue
 
-                score = motion_score(background, small)
-                if score >= args.min_motion:
-                    motion_frames += 1
-                    if motion_frames % args.save_every == 0 and saved < args.max_saves:
-                        path = out / f"motion_{int(time.time()*1000)}_{saved:04d}.jpg"
-                        path.write_bytes(jpeg)
-                        saved += 1
-                        print(f"  simpan {path.name} (motion {score:.1f})")
-                else:
-                    # background mengikuti kondisi terkini saat sepi
-                    background = Image.blend(background, small, 0.3)
+                    if background is None:
+                        background = small
+                        continue
 
-                if saved >= args.max_saves:
-                    break
-    except (urllib.error.URLError, OSError) as e:
-        print(f"stream berhenti: {e}")
+                    score = motion_score(background, small)
+                    if score >= args.min_motion:
+                        motion_frames += 1
+                        if motion_frames % args.save_every == 0 and saved < args.max_saves:
+                            path = out / f"motion_{int(time.time()*1000)}_{saved:04d}.jpg"
+                            path.write_bytes(jpeg)
+                            saved += 1
+                            print(f"  simpan {path.name} (motion {score:.1f})")
+                    else:
+                        # background mengikuti kondisi terkini saat sepi
+                        background = Image.blend(background, small, 0.3)
+
+                    if saved >= args.max_saves:
+                        break
+        except (urllib.error.URLError, OSError) as e:
+            print(f"stream terputus ({e}), sambung ulang 5 detik…")
+            time.sleep(5)
 
     took = time.time() - started
     print(f"\nselesai: {seen} frame diterima dalam {took:.0f}s, "
