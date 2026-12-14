@@ -201,6 +201,11 @@ pub fn start_lpr_system(
                                     counters.ocr_attempted += tile_counters.ocr_attempted;
                                     counters.ocr_ok += tile_counters.ocr_ok;
                                     counters.normalize_rejected += tile_counters.normalize_rejected;
+                                    for sample in tile_counters.rejected_samples {
+                                        if counters.rejected_samples.len() < 5 {
+                                            counters.rejected_samples.push(sample);
+                                        }
+                                    }
 
                                     for candidate in candidates {
                                         // Gabungkan hasil antar tile: simpan skor tertinggi.
@@ -229,11 +234,20 @@ pub fn start_lpr_system(
             match results {
                 Ok((results, counters)) => {
                     crate::metrics::on_candidates(camera_id, results.len() as u64, &counters);
+                    for (raw, conf) in &counters.rejected_samples {
+                        crate::metrics::record_rejection(camera_id, raw, *conf, "format");
+                    }
 
                     for candidate in results {
                         let (plate, confidence) = (candidate.plate, candidate.confidence);
                         if confidence < config_rx_w1.borrow().min_confidence {
                             crate::metrics::on_conf_rejected(camera_id);
+                            crate::metrics::record_rejection(
+                                camera_id,
+                                &plate,
+                                confidence,
+                                "confidence",
+                            );
                             tracing::debug!(
                                 "⚠️ Low confidence plate read: {} ({:.2}) from camera {}",
                                 plate,

@@ -185,6 +185,7 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
         },
         "cameras": cameras,
         "funnel": crate::metrics::funnel_json(),
+        "rejections": crate::metrics::rejections_json(),
         "per_camera": crate::metrics::per_camera_json(),
     }))
 }

@@ -52,6 +52,14 @@ interface CameraMetrics {
   last_error: { at: number; message: string } | null;
 }
 
+interface Rejection {
+  at: number;
+  camera_id: number;
+  raw: string;
+  confidence: number;
+  reason: string;
+}
+
 interface DiagnosticsResponse {
   status: string;
   uptime_secs: number;
@@ -61,6 +69,7 @@ interface DiagnosticsResponse {
   storage: { db_bytes: number; snapshot_bytes: number; snapshot_files: number; snapshot_dir: string };
   cameras: CameraStatus[];
   funnel: Record<string, number>;
+  rejections: Rejection[];
   per_camera: Record<string, CameraMetrics>;
 }
 
@@ -282,6 +291,63 @@ export default function Diagnostics() {
                 <TableRow>
                   <TableCell colSpan={11} className="h-20 text-center text-muted-foreground">
                     Belum ada kamera berjalan.
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <AlertTriangle size={16} /> Penolakan Terakhir
+            <span className="text-xs font-normal text-muted-foreground">
+              (50 terakhir — apa yang dibaca OCR dan kenapa ditolak)
+            </span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Waktu</TableHead>
+                <TableHead>Kamera</TableHead>
+                <TableHead>Teks OCR mentah</TableHead>
+                <TableHead>Confidence</TableHead>
+                <TableHead>Alasan ditolak</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(data?.rejections ?? []).map((r, idx) => (
+                <TableRow key={`${r.at}-${idx}`}>
+                  <TableCell className="font-mono text-xs">{fmtAgo(r.at)}</TableCell>
+                  <TableCell className="text-xs">
+                    {data?.cameras.find((c) => c.id === r.camera_id)?.name ??
+                      `kamera ${r.camera_id}`}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{r.raw || '(kosong)'}</TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {(r.confidence * 100).toFixed(0)}%
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {r.reason === 'format' ? (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        bukan pola plat RI
+                      </span>
+                    ) : (
+                      <span className="text-red-600 dark:text-red-400">
+                        di bawah min_confidence
+                      </span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+              {(data?.rejections?.length ?? 0) === 0 && (
+                <TableRow>
+                  <TableCell colSpan={5} className="h-16 text-center text-muted-foreground">
+                    Belum ada penolakan sejak restart.
                   </TableCell>
                 </TableRow>
               )}

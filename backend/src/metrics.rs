@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -174,11 +174,50 @@ pub fn on_candidates(camera_id: i64, accepted: u64, stats: &EngineCounters) {
         .fetch_add(stats.normalize_rejected, Ordering::Relaxed);
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct EngineCounters {
     pub ocr_attempted: u64,
     pub ocr_ok: u64,
     pub normalize_rejected: u64,
+    /// Contoh teks yang ditolak normalisasi (maks 5 per frame).
+    pub rejected_samples: Vec<(String, f32)>,
+}
+
+/// Penolakan terbaru supaya operator tahu APA yang ditolak, bukan hanya jumlahnya.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Rejection {
+    pub at: u64,
+    pub camera_id: i64,
+    pub raw: String,
+    pub confidence: f32,
+    pub reason: String,
+}
+
+const REJECTION_CAP: usize = 50;
+static REJECTIONS: OnceLock<Mutex<std::collections::VecDeque<Rejection>>> = OnceLock::new();
+
+pub fn record_rejection(camera_id: i64, raw: &str, confidence: f32, reason: &str) {
+    let list = REJECTIONS.get_or_init(|| Mutex::new(std::collections::VecDeque::new()));
+    let Ok(mut list) = list.lock() else { return };
+    if list.len() >= REJECTION_CAP {
+        list.pop_front();
+    }
+    list.push_back(Rejection {
+        at: now_secs(),
+        camera_id,
+        raw: raw.chars().take(80).collect(),
+        confidence: (confidence * 1000.0).round() / 1000.0,
+        reason: reason.to_string(),
+    });
+}
+
+pub fn rejections_json() -> Value {
+    let list = REJECTIONS.get_or_init(|| Mutex::new(std::collections::VecDeque::new()));
+    let items: Vec<Rejection> = list
+        .lock()
+        .map(|l| l.iter().rev().cloned().collect())
+        .unwrap_or_default();
+    serde_json::to_value(items).unwrap_or(Value::Null)
 }
 
 pub fn on_conf_rejected(camera_id: i64) {

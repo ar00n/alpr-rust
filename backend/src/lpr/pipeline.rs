@@ -158,6 +158,9 @@ impl LprPipeline {
                         }
                         None => {
                             counters.normalize_rejected += 1;
+                            if counters.rejected_samples.len() < 5 {
+                                counters.rejected_samples.push((text.clone(), confidence));
+                            }
                             tracing::debug!("[LPR] OCR ditolak (bukan pola plat RI): {:?}", text)
                         }
                     }
