@@ -118,6 +118,16 @@ Workflow GitHub Actions membangun **tiga** image saat push ke `main`:
 `ghcr.io/<owner>/alpr-rust-indonesia/{backend,frontend,alpr-ocr}`. Watchtower pada
 compose prod akan memperbarui ketiganya (bukan image upstream).
 
+Jika Actions tidak tersedia (mis. masalah billing GitHub) atau ingin publish lebih cepat
+dari mesin lokal:
+
+```bash
+GHCR_TOKEN=<PAT scope write:packages> ./tools/publish_images.sh
+./tools/publish_images.sh --build-only    # hanya build, tanpa push
+```
+
+Script tersebut membangun dan mendorong tiga image dengan tag yang sama seperti workflow.
+
 Normalisasi format plat Indonesia tetap di backend Rust, jadi teks mentah dari
 sidecar tetap melewati `normalize_plate` sebelum disimpan.
 
