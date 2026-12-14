@@ -10,7 +10,7 @@ pub async fn log_read(
     let result = sqlx::query_as::<_, PlateRead>(
         r#"
         INSERT INTO plate_reads
-            (plate, confidence, snapshot_image, camera_id, was_allowed, plate_raw, plate_crop, raw_scores)
+            (plate, confidence, snapshot_image, camera_id, plate_raw, plate_crop, raw_scores, was_allowed)
         WITH input(plate, confidence, snapshot_image, camera_id, plate_raw, plate_crop, raw_scores) AS (
             VALUES (?, ?, ?, ?, ?, ?, ?)
         )

@@ -4,7 +4,8 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::lpr::pipeline::LprPipeline;
+use crate::lpr::fastalpr::FastAlprClient;
+use crate::lpr::pipeline::{LprPipeline, PlateCandidate};
 use crate::lpr::services::{db, gate, snapshot};
 use crate::models::{PlateEvent, PlateRead, VideoFrame};
 
@@ -26,6 +27,16 @@ pub fn start_lpr_system(
     let config_rx_w1 = config_rx.clone();
 
     tokio::task::spawn_blocking(move || {
+        // Mesin LPR: "rust" (YOLO+PaddleOCR lokal) atau "fastalpr" (sidecar Python).
+        let engine_mode =
+            std::env::var("LPR_ENGINE").unwrap_or_else(|_| "rust".to_string());
+        let fastalpr_url = std::env::var("FASTALPR_URL")
+            .unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
+
+        if engine_mode.eq_ignore_ascii_case("fastalpr") {
+            tracing::info!("[LPR] engine: fastalpr sidecar di {}", fastalpr_url);
+        }
+
         // Semua model bisa diganti tanpa build ulang lewat env.
         let detector_path = std::env::var("PLATE_DETECTOR_MODEL")
             .unwrap_or_else(|_| "models/number-plate-yolo26n.onnx".to_string());
@@ -40,8 +51,19 @@ pub fn start_lpr_system(
             ocr_dict
         );
 
-        let mut pipeline = LprPipeline::new(&detector_path, &ocr_model, &ocr_dict)
-            .expect("Failed to initialize ONNX pipeline");
+        enum Engine {
+            Local(Box<LprPipeline>),
+            Fast(FastAlprClient),
+        }
+
+        let mut engine = if engine_mode.eq_ignore_ascii_case("fastalpr") {
+            Engine::Fast(FastAlprClient::new(fastalpr_url))
+        } else {
+            Engine::Local(Box::new(
+                LprPipeline::new(&detector_path, &ocr_model, &ocr_dict)
+                    .expect("Failed to initialize ONNX pipeline"),
+            ))
+        };
 
         // Voting multi-frame: satu plat harus terbaca identik beberapa kali sebelum
         // dianggap sah (mengurangi salah-baca yang berujung gerbang terbuka).
@@ -90,15 +112,36 @@ pub fn start_lpr_system(
                 break;
             };
 
-            let results = pipeline.recognize_plate_from_rgb(
-                map.as_slice(),
-                frame.width,
-                frame.height,
-                roi,
-            );
+            let results: Result<Vec<PlateCandidate>, String> = match &mut engine {
+                Engine::Local(pipeline) => {
+                    let out = pipeline
+                        .recognize_plate_from_rgb(
+                            map.as_slice(),
+                            frame.width,
+                            frame.height,
+                            roi,
+                        )
+                        .map_err(|e| e.to_string());
+                    // Lepas buffer sebelum frame dikirim lewat channel
+                    drop(map);
+                    out
+                }
+                Engine::Fast(client) => {
+                    let encoded = crate::lpr::fastalpr::frame_to_jpeg(
+                        map.as_slice(),
+                        frame.width,
+                        frame.height,
+                        roi,
+                        90,
+                    );
+                    drop(map); // lepas buffer sebelum menunggu HTTP
 
-            // Drop map to release the buffer lock before sending the frame through channels
-            drop(map);
+                    match encoded {
+                        Some((jpeg, offset)) => rt.block_on(client.detect(jpeg, offset)),
+                        None => Err("gagal encode frame -> JPEG".to_string()),
+                    }
+                }
+            };
 
             match results {
                 Ok(results) => {

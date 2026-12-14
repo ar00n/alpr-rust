@@ -1,0 +1,129 @@
+//! Klien untuk sidecar FastALPR (Python, ONNX) yang dipilih lewat `LPR_ENGINE=fastalpr`.
+//!
+//! Backend mengirim satu frame (sudah dipotong ROI) sebagai JPEG, lalu menerima
+//! daftar plat. Normalisasi format Indonesia tetap dilakukan di sini.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::lpr::detection::BoundingBox;
+use crate::lpr::pipeline::PlateCandidate;
+use crate::models::Roi;
+
+#[derive(Deserialize)]
+struct DetectResponse {
+    plates: Vec<DetectedPlate>,
+}
+
+#[derive(Deserialize)]
+struct DetectedPlate {
+    text: String,
+    confidence: f32,
+    #[serde(default)]
+    detection: f32,
+    bbox: [f32; 4],
+}
+
+pub struct FastAlprClient {
+    url: String,
+    client: reqwest::Client,
+}
+
+impl FastAlprClient {
+    pub fn new(url: String) -> Self {
+        Self {
+            url,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    /// `offset` = posisi crop ROI di frame penuh, supaya bbox bisa dikembalikan.
+    pub async fn detect(
+        &self,
+        jpeg: Vec<u8>,
+        offset: (f32, f32),
+    ) -> Result<Vec<PlateCandidate>, String> {
+        let raw = self
+            .client
+            .post(format!("{}/detect", self.url.trim_end_matches('/')))
+            .header("content-type", "image/jpeg")
+            .timeout(Duration::from_secs(5))
+            .body(jpeg)
+            .send()
+            .await
+            .map_err(|e| format!("sidecar: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("sidecar status: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("sidecar body: {e}"))?;
+
+        let response: DetectResponse =
+            serde_json::from_slice(&raw).map_err(|e| format!("sidecar json: {e}"))?;
+
+        let (ox, oy) = offset;
+        let mut out = Vec::new();
+
+        for plate in response.plates {
+            // Teks dari sidecar masih mentah; hanya yang berbentuk plat RI dipakai.
+            let Some(normalized) = crate::lpr::plate::normalize_plate(&plate.text) else {
+                tracing::debug!("[FASTALPR] ditolak (bukan plat RI): {:?}", plate.text);
+                continue;
+            };
+
+            let score = if plate.confidence > 0.0 {
+                plate.confidence
+            } else {
+                plate.detection
+            };
+
+            out.push(PlateCandidate {
+                plate: normalized,
+                raw_scores: vec![score; plate.text.chars().count()],
+                raw: plate.text,
+                confidence: score,
+                bbox: BoundingBox {
+                    x1: plate.bbox[0] + ox,
+                    y1: plate.bbox[1] + oy,
+                    x2: plate.bbox[2] + ox,
+                    y2: plate.bbox[3] + oy,
+                    score: plate.detection,
+                    class_id: 0,
+                },
+            });
+        }
+
+        Ok(out)
+    }
+}
+
+/// Frame RGB mentah -> JPEG (dipotong ROI bila ada). Mengembalikan juga offset crop.
+pub fn frame_to_jpeg(
+    frame: &[u8],
+    width: u32,
+    height: u32,
+    roi: Option<Roi>,
+    quality: u8,
+) -> Option<(Vec<u8>, (f32, f32))> {
+    let img = image::RgbImage::from_raw(width, height, frame.to_vec())?;
+    let dynamic = image::DynamicImage::ImageRgb8(img);
+
+    let (dynamic, offset) = match roi {
+        Some(roi) => {
+            let (x, y, w, h) = roi.to_pixels(width, height);
+            if w == 0 || h == 0 {
+                (dynamic, (0.0, 0.0))
+            } else {
+                (dynamic.crop_imm(x, y, w, h), (x as f32, y as f32))
+            }
+        }
+        None => (dynamic, (0.0, 0.0)),
+    };
+
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality);
+    encoder.encode_image(&dynamic).ok()?;
+
+    Some((jpeg, offset))
+}

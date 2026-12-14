@@ -84,6 +84,29 @@ PLATE_OCR_MODEL=models/PP-OCRv6_small_rec_onnx.onnx
 PLATE_OCR_DICT=models/ppocrv6_dict.txt
 ```
 
+### Pilihan engine LPR
+
+| Engine | Cara | Kelebihan |
+|---|---|---|
+| `rust` (default) | YOLO + PaddleOCR di dalam backend | tanpa container tambahan, hemat RAM |
+| `fastalpr` | sidecar Python/ONNX ([FastALPR](https://github.com/ankandrew/fast-alpr), MIT) di `alpr-ocr/` | deteksi + OCR plat lebih akurat pada plat yang terlihat; backend kirim JPEG per frame |
+
+Aktifkan sidecar:
+
+```bash
+# .env
+LPR_ENGINE=fastalpr
+FASTALPR_URL=http://alpr-ocr:8000
+```
+
+```bash
+docker compose up -d --build     # service alpr-ocr ikut dibangun
+curl -s http://localhost:8000/health   # opsional (jika port diekspos)
+```
+
+Normalisasi format plat Indonesia tetap di backend Rust, jadi teks mentah dari
+sidecar tetap melewati `normalize_plate` sebelum disimpan.
+
 ---
 
 ## 🚀 Menjalankan (Docker, build lokal)
