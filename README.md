@@ -220,6 +220,36 @@ Retensi: `trim_history` hanya menghapus `CONFIRMED`/`UNCONFIRMED`; baris `VERIFI
 `CORRECTED` (dataset bukti) **tidak pernah** dihapus otomatis, dan snapshot/crop miliknya
 dilindungi dari pembersihan berbasis batas ukuran.
 
+## 🔐 Konfigurasi keamanan
+
+| Area | Perilaku |
+|---|---|
+| Akun awal | `admin`/`admin` hanya dibuat saat DB kosong; selama password masih default semua request non-GET diblokir. **Ganti segera.** |
+| Login | bcrypt (cost default), JWT EdDSA berlaku 1 minggu, rate limit 5 percobaan / 5 menit per username |
+| Display key | read-only, hanya `GET /api/cameras`, `/api/history`, `/api/snapshot`, `/api/stream`, `/api/health`, `/api/display-config`; bisa di-rotate/cabut dari Settings |
+| Kredensial RTSP | dienkripsi AES-256-GCM di DB, diredaksi di log & respons API; `encryption_key.txt` wajib ikut backup |
+| Webhook | hanya `http/https`, host di-resolve dan IP privat/loopback ditolak (SSRF), timeout 10 s, retry 2× untuk 5xx/429 |
+| Gate | saklar `gate_enabled` (Settings → Processing Engine). Untuk deployment monitoring-only, **matikan** saklar ini |
+| CORS | default menolak lintas-origin; set `CORS_ALLOWED_ORIGINS` bila perlu |
+
+**Jangan** mengekspos ke internet: port backend `3000` (API admin + Swagger), file `data/anpr.db`,
+dan folder `data/keys/`. Yang perlu dibuka hanya frontend (nginx) — atau gunakan Cloudflare Tunnel
+seperti pada `docker-compose.prod.yml`.
+
+## 🧰 Troubleshooting
+
+| Gejala | Periksa |
+|---|---|
+| Kamera badge `offline` / `0 frame` | Diagnostics → kolom *Error terakhir*; cek sumber RTSP hidup (`tools/probe_plate.py` tidak relevan di sini) |
+| Stream membeku tapi task hidup | log `frame basi … restart pipeline`; turunkan `RTSP_STALE_RESTART_SECS` bila ingin lebih agresif |
+| Tidak ada plat tercatat padahal truk lewat | Diagnostics → funnel: `plate_candidates` 0 = detektor tidak melihat plat (ukuran/posisi kamera, ROI); `normalization_rejected` tinggi = teks OCR tidak berbentuk plat RI |
+| `frames_dropped` naik | engine lebih lambat dari FPS kamera; turunkan FPS kamera atau pakai ROI lebih kecil |
+| Backend hidup tapi tidak siap | `GET /api/ready` → 503 berarti DB atau tidak ada kamera berjalan |
+| Sidecar FastALPR mati | backend tetap jalan, error tercatat; `docker start alpr-ocr` |
+| Disk penuh | `[SNAPSHOT] gagal menulis` di log; turunkan `SNAPSHOT_QUALITY` atau batas snapshot |
+
+Panduan uji lapangan lengkap: [`docs/FIELD_TEST.md`](./docs/FIELD_TEST.md).
+
 ## 📏 Batasan yang perlu diketahui
 
 Sistem ini **tidak bisa membaca plat yang tidak terekam dengan ukuran layak**.
