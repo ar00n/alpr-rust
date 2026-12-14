@@ -89,9 +89,14 @@ impl YoloDetector {
         let input_tensor = chw_array.mapv(|p| p as f32 / 255.0).insert_axis(Axis(0));
 
         let mut raw_boxes = Vec::new();
-        // 0.45: plat RI (terutama truk, kecil di frame) sering < 0.8, tapi masih
-        // terverifikasi oleh validasi format plat setelah OCR.
-        let confidence_threshold = 0.45;
+        // Default 0.45: plat RI (terutama truk, kecil di frame) sering < 0.8, tapi
+        // masih terverifikasi validasi format setelah OCR. Bisa diturunkan lewat env
+        // untuk kamera dengan plat kecil (risiko false positive naik — pakai ROI ketat).
+        let confidence_threshold: f32 = std::env::var("PLATE_DETECTOR_CONF")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.45)
+            .clamp(0.05, 0.95);
         let iou_threshold = 0.45;
 
         {

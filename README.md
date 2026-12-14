@@ -175,6 +175,7 @@ mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key
 | `UNCONFIRMED_MIN_CONFIDENCE` | `0.85` | Ambang confidence kandidat UNCONFIRMED |
 | `UNCONFIRMED_RETENTION_HOURS` | `24` | Retensi khusus UNCONFIRMED |
 | `SNAPSHOT_QUALITY` | `70` | Kualitas WebP snapshot full-frame (evidence) |
+| `PLATE_DETECTOR_CONF` | `0.45` | Ambang skor detektor; turunkan (mis. 0.2) untuk plat kecil — pakai ROI ketat agar FP tidak naik |
 | `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRY_MAX` | `10` / `2` | Timeout & retry HTTP action |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,
