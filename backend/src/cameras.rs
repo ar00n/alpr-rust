@@ -305,7 +305,8 @@ impl CameraSupervisor {
 
         tokio::spawn(async move {
             let (warn_secs, restart_secs) = crate::handlers::health::thresholds();
-            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            let tick_secs = crate::config::u64_var("WATCHDOG_TICK_SECS", 5).max(1);
+            let mut ticker = tokio::time::interval(Duration::from_secs(tick_secs));
             ticker.tick().await; // buang tick pertama
 
             loop {

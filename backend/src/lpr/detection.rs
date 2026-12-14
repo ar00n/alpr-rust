@@ -125,8 +125,9 @@ impl YoloDetector {
             .resize(&src_image, &mut dst_image, &fr::ResizeOptions::default())
             .map_err(|_| "Resize failed")?;
 
+        let pad_value = crate::config::u32_var("PLATE_DETECTOR_PAD", 114).min(255) as u8;
         let mut padded_img =
-            RgbImage::from_pixel(self.input_size, self.input_size, Rgb([114, 114, 114]));
+            RgbImage::from_pixel(self.input_size, self.input_size, Rgb([pad_value; 3]));
         let resized_bytes = dst_image.buffer();
         let padded_bytes = padded_img.as_mut();
 
@@ -152,12 +153,9 @@ impl YoloDetector {
         // Default 0.45: plat RI (terutama truk, kecil di frame) sering < 0.8, tapi
         // masih terverifikasi validasi format setelah OCR. Bisa diturunkan lewat env
         // untuk kamera dengan plat kecil (risiko false positive naik — pakai ROI ketat).
-        let confidence_threshold: f32 = std::env::var("PLATE_DETECTOR_CONF")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.45)
-            .clamp(0.05, 0.95);
-        let iou_threshold = 0.45;
+        let confidence_threshold: f32 =
+            crate::config::f32_var("PLATE_DETECTOR_CONF", 0.45).clamp(0.05, 0.95);
+        let iou_threshold = crate::config::f32_var("PLATE_NMS_IOU", 0.45).clamp(0.1, 0.9);
 
         {
             let outputs = self

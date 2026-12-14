@@ -21,7 +21,7 @@ pub fn prepare_ocr_crop(img: &DynamicImage, bbox: &BoundingBox) -> Option<Dynami
 
     // Padding kecil saja: plat RI punya border sendiri, padding besar menyeret
     // bemper/jalan masuk crop dan merusak rasio tinggi huruf.
-    let padding = 3;
+    let padding = crate::config::u32_var("PLATE_CROP_PADDING", 3);
     let pad_x1 = rx1
         .saturating_sub(padding)
         .clamp(0, orig_width.saturating_sub(1));
@@ -41,7 +41,13 @@ pub fn prepare_ocr_crop(img: &DynamicImage, bbox: &BoundingBox) -> Option<Dynami
     let cropped = img
         .crop_imm(pad_x1, pad_y1, crop_width, crop_height)
         .to_rgb8();
-    let upscaled = resize(&cropped, crop_width * 3, crop_height * 3, FilterType::Lanczos3);
+    let upscale = crate::config::u32_var("PLATE_CROP_UPSCALE", 3).clamp(1, 8);
+    let upscaled = resize(
+        &cropped,
+        crop_width * upscale,
+        crop_height * upscale,
+        FilterType::Lanczos3,
+    );
 
     let luma = DynamicImage::ImageRgb8(upscaled).to_luma8();
     let mut hist = [0u32; 256];
@@ -54,7 +60,9 @@ pub fn prepare_ocr_crop(img: &DynamicImage, bbox: &BoundingBox) -> Option<Dynami
     let normalized =
         ImageBuffer::<Luma<u8>, Vec<u8>>::from_raw(luma.width(), luma.height(), mapped)?;
 
-    let sharpened = unsharpen(&normalized, 2.0, 20);
+    let sharpen_sigma = crate::config::f32_var("PLATE_SHARPEN_SIGMA", 2.0);
+    let sharpen_threshold = crate::config::i64_var("PLATE_SHARPEN_THRESHOLD", 20) as i32;
+    let sharpened = unsharpen(&normalized, sharpen_sigma, sharpen_threshold);
 
     Some(DynamicImage::ImageRgb8(
         DynamicImage::ImageLuma8(sharpened).to_rgb8(),

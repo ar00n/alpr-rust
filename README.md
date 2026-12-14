@@ -178,6 +178,24 @@ mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key
 | `PLATE_DETECTOR_CONF` | `0.45` | Ambang skor detektor; turunkan (mis. 0.2) untuk plat kecil — pakai ROI ketat agar FP tidak naik |
 | `PLATE_TILE_GRID` | `1` | `2`+ = deteksi per-tile N×N di dalam ROI (plat kecil dapat lebih banyak piksel). Biaya: N² inferensi per frame. **Belum terbukti lebih baik dari ROI ketat pada uji sintetis** — aktifkan hanya setelah diukur dengan frame nyata |
 | `PLATE_TILE_OVERLAP` | `0.15` | Overlap antar tile (fraksi 0–0.4) |
+
+Sebagian besar parameter ini juga bisa diubah dari **Settings → Pengaturan Deteksi** (slider/toggle
+dalam bahasa sederhana, tersimpan di DB, berlaku langsung tanpa restart): kepekaan deteksi, jumlah
+bacaan yang harus sama, jendela waktu, jeda catat ulang, simpan bacaan ragu, dan validasi format RI.
+Env di bawah tetap didukung sebagai nilai default/awal:
+
+| Grup | Env |
+|---|---|
+| Format plat (`lpr/plate.rs`) | `PLATE_MIN_LEN=3`, `PLATE_MAX_LEN=9`, `PLATE_PREFIX_MAX=2`, `PLATE_DIGITS_MAX=4`, `PLATE_SUFFIX_MAX=3`, `PLATE_MAX_REPAIRS=-1` (auto), `PLATE_REQUIRE_DIGITS=true` |
+| Kontras & polaritas OCR | `PLATE_INVERT_MEDIAN=128`, `PLATE_STRETCH_LO_PCT=2`, `PLATE_STRETCH_HI_PCT=98` |
+| Crop & sharpen OCR | `PLATE_CROP_PADDING=3`, `PLATE_CROP_UPSCALE=3`, `PLATE_SHARPEN_SIGMA=2.0`, `PLATE_SHARPEN_THRESHOLD=20` |
+| Detektor | `PLATE_DETECTOR_INPUT=640`, `PLATE_DETECTOR_PAD=114`, `PLATE_NMS_IOU=0.45` |
+| Jendela waktu | `PLATE_DEBOUNCE_SECS=30`, `UNCONFIRMED_COOLDOWN_SECS=60`, `TRIM_INTERVAL_SECS=300`, `BACKUP_INTERVAL_SECS=86400`, `BACKUP_KEEP=7`, `WATCHDOG_TICK_SECS=5` |
+| Auth | `LOGIN_MAX_ATTEMPTS=5`, `LOGIN_WINDOW_SECS=300`, `JWT_TTL_DAYS=7` |
+| Evidence | `SNAPSHOT_CROP_PADDING=6`, `SNAPSHOT_CROP_UPSCALE=3`, `SNAPSHOT_CROP_QUALITY=85` |
+
+⚠️ `PLATE_REQUIRE_DIGITS=false` atau `PLATE_MAX_REPAIRS > 1` membuat teks OSD/acak lebih mudah lolos
+sebagai plat — hanya untuk eksperimen.
 | `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRY_MAX` | `10` / `2` | Timeout & retry HTTP action |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,

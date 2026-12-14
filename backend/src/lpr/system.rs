@@ -56,36 +56,15 @@ pub fn start_lpr_system(
             Fast(FastAlprClient),
         }
 
-        let tile_grid: u32 = std::env::var("PLATE_TILE_GRID")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(1)
-            .clamp(1, 4);
-        let tile_overlap: f32 = std::env::var("PLATE_TILE_OVERLAP")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.15)
-            .clamp(0.0, 0.4);
+        let tile_grid: u32 = crate::config::u32_var("PLATE_TILE_GRID", 1).clamp(1, 4);
+        let tile_overlap: f32 =
+            crate::config::f32_var("PLATE_TILE_OVERLAP", 0.15).clamp(0.0, 0.4);
 
         let engine_name = if engine_mode.eq_ignore_ascii_case("fastalpr") {
             "fastalpr"
         } else {
             "rust"
         };
-
-        let store_unconfirmed = std::env::var("STORE_UNCONFIRMED")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        let unconfirmed_min_conf: f32 = std::env::var("UNCONFIRMED_MIN_CONFIDENCE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.85);
-        if store_unconfirmed {
-            tracing::info!(
-                "[LPR] mode monitoring: kandidat single-vote >= {:.2} disimpan sebagai UNCONFIRMED",
-                unconfirmed_min_conf
-            );
-        }
 
         let mut engine = if engine_mode.eq_ignore_ascii_case("fastalpr") {
             Engine::Fast(FastAlprClient::new(fastalpr_url))
@@ -98,32 +77,16 @@ pub fn start_lpr_system(
 
         // Voting multi-frame: satu plat harus terbaca identik beberapa kali sebelum
         // dianggap sah (mengurangi salah-baca yang berujung gerbang terbuka).
-        let min_votes: u32 = std::env::var("PLATE_MIN_VOTES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2)
-            .max(1);
-        let vote_window: u64 = std::env::var("PLATE_VOTE_WINDOW_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(5)
-            .max(1);
-        tracing::info!(
-            "[LPR] voting {} bacaan dalam {} detik sebelum dicatat",
-            min_votes,
-            vote_window
-        );
-
-        // Cooldown terpisah untuk kandidat UNCONFIRMED (mencegah banjir baris).
-        let unconfirmed_cache: Cache<(i64, String), ()> = Cache::builder()
-            .time_to_idle(Duration::from_secs(60))
+        // Semua jendela waktu disimpan sebagai timestamp (bukan TTL cache) supaya
+        // perubahan dari panel Setting langsung berlaku tanpa restart.
+        let unconfirmed_cache: Cache<(i64, String), std::time::Instant> = Cache::builder()
+            .time_to_idle(Duration::from_secs(3600))
             .build();
-        let votes: Cache<(i64, String), u32> = Cache::builder()
-            .time_to_live(Duration::from_secs(vote_window))
+        let votes: Cache<(i64, String), (u32, std::time::Instant)> = Cache::builder()
+            .time_to_idle(Duration::from_secs(3600))
             .build();
-        // Setelah lolos voting, jangan catat plat yang sama berulang.
-        let debounce_cache: Cache<(i64, String), ()> = Cache::builder()
-            .time_to_idle(Duration::from_secs(30))
+        let debounce_cache: Cache<(i64, String), std::time::Instant> = Cache::builder()
+            .time_to_idle(Duration::from_secs(3600))
             .build();
 
         let rt = tokio::runtime::Handle::current();
@@ -257,14 +220,38 @@ pub fn start_lpr_system(
                             continue;
                         }
 
+                        let min_votes = crate::config::u32_var("PLATE_MIN_VOTES", 2).max(1);
+                        let vote_window =
+                            crate::config::u64_var("PLATE_VOTE_WINDOW_SECS", 5).max(1);
+                        let debounce_secs =
+                            crate::config::u64_var("PLATE_DEBOUNCE_SECS", 30).max(1);
+                        let cooldown_secs =
+                            crate::config::u64_var("UNCONFIRMED_COOLDOWN_SECS", 60).max(1);
+                        let store_unconfirmed = crate::config::bool_var("STORE_UNCONFIRMED", false);
+                        let unconfirmed_min_conf =
+                            crate::config::f32_var("UNCONFIRMED_MIN_CONFIDENCE", 0.85);
+
                         let key = (camera_id, plate.clone());
-                        if debounce_cache.get(&key).is_some() {
-                            crate::metrics::on_duplicate(camera_id);
-                            continue;
+                        let now_instant = std::time::Instant::now();
+
+                        if let Some(last) = debounce_cache.get(&key) {
+                            if now_instant.duration_since(last).as_secs() < debounce_secs {
+                                crate::metrics::on_duplicate(camera_id);
+                                continue;
+                            }
                         }
 
-                        let seen = votes.get(&key).unwrap_or(0) + 1;
-                        votes.insert(key.clone(), seen);
+                        // Hitung voting dalam jendela waktu (reset kalau lewat).
+                        let (prev_count, first_seen) = match votes.get(&key) {
+                            Some((count, first))
+                                if now_instant.duration_since(first).as_secs() < vote_window =>
+                            {
+                                (count, first)
+                            }
+                            _ => (0, now_instant),
+                        };
+                        let seen = prev_count + 1;
+                        votes.insert(key.clone(), (seen, first_seen));
                         if seen < min_votes {
                             crate::metrics::on_vote_pending(camera_id);
                             tracing::debug!(
@@ -277,12 +264,19 @@ pub fn start_lpr_system(
 
                             // Mode monitoring: simpan kandidat single-vote sebagai
                             // UNCONFIRMED (tidak pernah dipakai untuk gate akses).
+                            let cooldown_ok = match unconfirmed_cache.get(&key) {
+                                Some(at) => {
+                                    now_instant.duration_since(at).as_secs() >= cooldown_secs
+                                }
+                                None => true,
+                            };
+
                             if store_unconfirmed
                                 && seen == 1
                                 && confidence >= unconfirmed_min_conf
-                                && unconfirmed_cache.get(&key).is_none()
+                                && cooldown_ok
                             {
-                                unconfirmed_cache.insert(key.clone(), ());
+                                unconfirmed_cache.insert(key.clone(), now_instant);
                                 let event = PlateEvent {
                                     camera_id,
                                     plate,
@@ -310,7 +304,7 @@ pub fn start_lpr_system(
                             continue;
                         }
 
-                        debounce_cache.insert(key, ());
+                        debounce_cache.insert(key, now_instant);
                         crate::metrics::on_vote_confirmed(camera_id);
 
                         let (x1, y1, x2, y2) = (

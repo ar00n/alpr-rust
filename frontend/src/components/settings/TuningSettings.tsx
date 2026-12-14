@@ -1,0 +1,208 @@
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Loader2, Save, SlidersHorizontal, AlertTriangle } from 'lucide-react';
+
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
+import { Slider } from '@/components/ui/slider';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
+
+type Tuning = {
+  PLATE_DETECTOR_CONF: number;
+  PLATE_MIN_VOTES: number;
+  PLATE_VOTE_WINDOW_SECS: number;
+  PLATE_DEBOUNCE_SECS: number;
+  UNCONFIRMED_MIN_CONFIDENCE: number;
+  STORE_UNCONFIRMED: boolean;
+  PLATE_REQUIRE_DIGITS: boolean;
+};
+
+const QUERY_KEY = ['tuning'];
+
+const toNum = (v: number | readonly number[]) => (typeof v === 'number' ? v : v[0]);
+
+function Row({
+  label,
+  hint,
+  value,
+  display,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  label: string;
+  hint: string;
+  value: number;
+  display: string;
+  min: number;
+  max: number;
+  step: number;
+  onCommit: (value: number) => void;
+}) {
+  const [local, setLocal] = useState(value);
+
+  useEffect(() => setLocal(value), [value]);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <Label>{label}</Label>
+        <span className="font-mono rounded bg-muted px-2 py-0.5 text-sm">{display}</span>
+      </div>
+      <Slider
+        value={[local]}
+        onValueChange={(v) => setLocal(toNum(v))}
+        onValueCommitted={(v) => onCommit(toNum(v))}
+        min={min}
+        max={max}
+        step={step}
+        className="w-full"
+      />
+      <p className="text-xs text-muted-foreground">{hint}</p>
+    </div>
+  );
+}
+
+/** Pengaturan perilaku deteksi dalam bahasa awam (tanpa istilah teknis). */
+export default function TuningSettings() {
+  const queryClient = useQueryClient();
+
+  const { data, isLoading } = useQuery({
+    queryKey: QUERY_KEY,
+    queryFn: () => AXIOS_INSTANCE.get<Tuning>('/api/settings/tuning').then((r) => r.data),
+  });
+
+  const save = useMutation({
+    mutationFn: (patch: Partial<Tuning>) =>
+      AXIOS_INSTANCE.put<Tuning>('/api/settings/tuning', patch).then((r) => r.data),
+    onSuccess: (updated) => queryClient.setQueryData(QUERY_KEY, updated),
+  });
+
+  const set = (patch: Partial<Tuning>) => save.mutate(patch);
+
+  if (isLoading || !data) {
+    return (
+      <Card className="w-full min-w-full h-fit">
+        <CardContent className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Memuat pengaturan deteksi…
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="w-full min-w-full h-fit">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <SlidersHorizontal size={18} />
+          Pengaturan Deteksi
+          {save.isPending && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+          {save.isSuccess && !save.isPending && <Save size={14} className="text-emerald-500" />}
+        </CardTitle>
+        <CardDescription>
+          Perubahan langsung berlaku, tanpa restart. Nilai awal sudah disetel untuk kondisi normal.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-7">
+        <Row
+          label="Kepekaan mendeteksi plat"
+          display={`${Math.round(data.PLATE_DETECTOR_CONF * 100)}%`}
+          value={data.PLATE_DETECTOR_CONF}
+          min={0.05}
+          max={0.95}
+          step={0.05}
+          hint="Turunkan bila plat truk sering tidak tertangkap. Naikkan bila banyak kotak yang sebenarnya bukan plat (mis. kerucut, tulisan papan)."
+          onCommit={(v) => set({ PLATE_DETECTOR_CONF: v })}
+        />
+
+        <Row
+          label="Plat harus terbaca sama minimal"
+          display={`${data.PLATE_MIN_VOTES} kali`}
+          value={data.PLATE_MIN_VOTES}
+          min={1}
+          max={5}
+          step={1}
+          hint="Makin banyak, makin yakin platnya benar — tapi kendaraan yang lewat terlalu cepat bisa tidak tercatat."
+          onCommit={(v) => set({ PLATE_MIN_VOTES: v })}
+        />
+
+        <Row
+          label="Batas waktu mengumpulkan bacaan"
+          display={`${data.PLATE_VOTE_WINDOW_SECS} detik`}
+          value={data.PLATE_VOTE_WINDOW_SECS}
+          min={2}
+          max={30}
+          step={1}
+          hint="Berapa lama sistem menunggu bacaan ulang yang sama sebelum menyerah. Perpanjang bila kendaraan berhenti sebentar."
+          onCommit={(v) => set({ PLATE_VOTE_WINDOW_SECS: v })}
+        />
+
+        <Row
+          label="Jeda sebelum plat yang sama dicatat lagi"
+          display={`${data.PLATE_DEBOUNCE_SECS} detik`}
+          value={data.PLATE_DEBOUNCE_SECS}
+          min={5}
+          max={300}
+          step={5}
+          hint="Mencegah satu kendaraan tercatat berkali-kali. Perpanjang bila kendaraan antre lama di depan kamera."
+          onCommit={(v) => set({ PLATE_DEBOUNCE_SECS: v })}
+        />
+
+        <div className="space-y-3 rounded-md border p-3">
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={data.STORE_UNCONFIRMED}
+              onChange={(e) => set({ STORE_UNCONFIRMED: e.target.checked })}
+            />
+            <span>
+              <span className="font-medium">Simpan bacaan yang belum yakin</span>
+              <span className="block text-xs text-muted-foreground">
+                Untuk pemantauan: bacaan satu kali tetap disimpan sebagai “belum terverifikasi”.
+                Bacaan ini <b>tidak</b> akan membuka gerbang.
+              </span>
+            </span>
+          </label>
+
+          {data.STORE_UNCONFIRMED && (
+            <Row
+              label="Keyakinan minimal untuk bacaan ragu"
+              display={`${Math.round(data.UNCONFIRMED_MIN_CONFIDENCE * 100)}%`}
+              value={data.UNCONFIRMED_MIN_CONFIDENCE}
+              min={0.5}
+              max={0.99}
+              step={0.01}
+              hint="Hanya bacaan dengan keyakinan di atas angka ini yang disimpan."
+              onCommit={(v) => set({ UNCONFIRMED_MIN_CONFIDENCE: v })}
+            />
+          )}
+        </div>
+
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4"
+            checked={data.PLATE_REQUIRE_DIGITS}
+            onChange={(e) => set({ PLATE_REQUIRE_DIGITS: e.target.checked })}
+          />
+          <span>
+            <span className="font-medium">Wajib berbentuk plat Indonesia</span>
+            <span className="block text-xs text-muted-foreground">
+              Menolak hasil yang bukan pola plat (huruf–angka–huruf). Biarkan aktif; mematikan ini
+              membuat tulisan papan/spanduk bisa tercatat sebagai plat.
+            </span>
+          </span>
+        </label>
+
+        {save.isError && (
+          <div className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Gagal menyimpan: {(save.error as any)?.response?.data?.error ?? 'coba lagi'}</span>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

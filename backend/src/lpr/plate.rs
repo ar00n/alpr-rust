@@ -65,16 +65,72 @@ pub fn canonicalize(raw: &str) -> String {
         .collect()
 }
 
+/// Aturan format plat yang bisa dikonfigurasi lewat env (default = perilaku lama).
+#[derive(Debug, Clone, Copy)]
+pub struct FormatRule {
+    pub min_len: usize,
+    pub max_len: usize,
+    pub prefix_max: usize,
+    pub digits_max: usize,
+    pub suffix_max: usize,
+    /// None = otomatis (1 untuk panjang >= 6, 0 untuk pendek).
+    pub max_repairs: Option<usize>,
+    /// Wajib lolos validasi layout akhir (harus ada angka di blok tengah).
+    pub require_digits: bool,
+}
+
+impl Default for FormatRule {
+    fn default() -> Self {
+        Self {
+            min_len: 3,
+            max_len: 9,
+            prefix_max: 2,
+            digits_max: 4,
+            suffix_max: 3,
+            max_repairs: None,
+            require_digits: true,
+        }
+    }
+}
+
+impl FormatRule {
+    pub fn from_env() -> Self {
+        use crate::config::{bool_var, i64_var, usize_var};
+        let default = Self::default();
+        let repairs = i64_var("PLATE_MAX_REPAIRS", -1);
+
+        Self {
+            min_len: usize_var("PLATE_MIN_LEN", default.min_len).clamp(1, 16),
+            max_len: usize_var("PLATE_MAX_LEN", default.max_len).clamp(1, 16),
+            prefix_max: usize_var("PLATE_PREFIX_MAX", default.prefix_max).clamp(1, 4),
+            digits_max: usize_var("PLATE_DIGITS_MAX", default.digits_max).clamp(1, 6),
+            suffix_max: usize_var("PLATE_SUFFIX_MAX", default.suffix_max).clamp(1, 4),
+            max_repairs: if repairs < 0 {
+                None
+            } else {
+                Some(repairs as usize)
+            },
+            require_digits: bool_var("PLATE_REQUIRE_DIGITS", default.require_digits),
+        }
+    }
+}
+
 /// Teks OCR -> plat RI kanonik tanpa pemisah. `None` kalau tidak berbentuk plat RI.
 ///
-/// Toleransi maksimal 1 karakter salah tipe (koreksi 0/O, 1/I, 8/B, 6/G, ...),
-/// dan hanya untuk plat >= 6 karakter. Plat pendek harus persis benar.
+/// Default: layout `1-2 huruf + 1-4 angka + 1-3 huruf` (3..=9 char), toleransi
+/// maksimal 1 koreksi untuk panjang >= 6. Semua angka bisa ditimpa lewat env
+/// (`PLATE_MIN_LEN`, `PLATE_MAX_LEN`, `PLATE_PREFIX_MAX`, `PLATE_DIGITS_MAX`,
+/// `PLATE_SUFFIX_MAX`, `PLATE_MAX_REPAIRS`, `PLATE_REQUIRE_DIGITS`).
 /// shortcut: tidak memvalidasi daftar kode wilayah, hanya pola; perketat kalau
 /// ada false-accept di allow list.
 pub fn normalize_plate(raw: &str) -> Option<String> {
+    normalize_plate_with(&FormatRule::from_env(), raw)
+}
+
+pub fn normalize_plate_with(rule: &FormatRule, raw: &str) -> Option<String> {
     let canonical = canonicalize(raw);
     let n = canonical.len();
-    if !(3..=9).contains(&n) {
+    if n < rule.min_len || n > rule.max_len {
         return None;
     }
     let chars: Vec<char> = canonical.chars().collect();
@@ -83,12 +139,12 @@ pub fn normalize_plate(raw: &str) -> Option<String> {
     // Skor menghitung char yang sudah benar ATAU bisa dikoreksi, supaya split yang
     // butuh 1 koreksi (mis. I->1) menang atas split yang menyisakan char tak terbaca.
     let mut best: Option<(usize, usize, usize, usize)> = None;
-    for prefix in 1..=2usize {
-        for digits in 1..=4usize {
+    for prefix in 1..=rule.prefix_max {
+        for digits in 1..=rule.digits_max {
             let Some(suffix) = n.checked_sub(prefix + digits) else {
                 continue;
             };
-            if !(1..=3).contains(&suffix) {
+            if suffix == 0 || suffix > rule.suffix_max {
                 continue;
             }
 
@@ -125,7 +181,9 @@ pub fn normalize_plate(raw: &str) -> Option<String> {
     // Tie-break: kandidat yang lebih awal menang, sehingga kode wilayah 1 huruf
     // (B, D, F, L, ... mayoritas plat) dipilih saat ambigu secara statistik.
     let (_, repairs, prefix, digits) = best?;
-    let max_repairs = if n >= 6 { 1 } else { 0 };
+    let max_repairs = rule
+        .max_repairs
+        .unwrap_or(if n >= 6 { 1 } else { 0 });
     if repairs > max_repairs {
         return None;
     }
@@ -145,14 +203,15 @@ pub fn normalize_plate(raw: &str) -> Option<String> {
     // Validasi akhir: hasil HARUS benar-benar berbentuk plat RI. Tanpa ini teks
     // seperti "Trucks" (tanpa angka) lolos karena "1 koreksi" dianggap cukup
     // padahal to_digit('U') tidak mengubah apa pun.
-    let valid = output.chars().enumerate().all(|(i, c)| {
-        let kind = if i < prefix || i >= prefix + digits {
-            Kind::Letter
-        } else {
-            Kind::Digit
-        };
-        fits(c, kind)
-    });
+    let valid = !rule.require_digits
+        || output.chars().enumerate().all(|(i, c)| {
+            let kind = if i < prefix || i >= prefix + digits {
+                Kind::Letter
+            } else {
+                Kind::Digit
+            };
+            fits(c, kind)
+        });
 
     if valid {
         Some(output)
@@ -174,9 +233,13 @@ pub fn luma_lut(hist: &[u32; 256]) -> [u8; 256] {
         return lut;
     }
 
-    let t_lo = total * 2 / 100;
+    let lo_pct = crate::config::u64_var("PLATE_STRETCH_LO_PCT", 2).min(49);
+    let hi_pct = crate::config::u64_var("PLATE_STRETCH_HI_PCT", 98)
+        .max(lo_pct + 1)
+        .min(100);
+    let t_lo = total * lo_pct / 100;
     let t_med = total / 2;
-    let t_hi = total * 98 / 100;
+    let t_hi = total * hi_pct / 100;
 
     let (mut lo, mut median, mut hi) = (0u8, 0u8, 255u8);
     let (mut got_lo, mut got_med, mut got_hi) = (false, false, false);
@@ -201,7 +264,8 @@ pub fn luma_lut(hist: &[u32; 256]) -> [u8; 256] {
     }
 
     // Median ~ warna background (mayoritas piksel crop). Gelap = plat pribadi.
-    let invert = median < 128;
+    let invert_median = crate::config::u32_var("PLATE_INVERT_MEDIAN", 128).min(255) as u8;
+    let invert = median < invert_median;
 
     for v in 0..256usize {
         let x = if invert { 255 - v as u8 } else { v as u8 };
@@ -256,6 +320,24 @@ mod tests {
         assert_eq!(norm("B1Z34XYZ").as_deref(), Some("B1234XYZ")); // Z -> 2
         assert_eq!(norm("B1234XY2").as_deref(), Some("B1234XYZ")); // 2 -> Z
         assert_eq!(norm("81234XYZ").as_deref(), Some("B1234XYZ")); // 8 -> B
+    }
+
+    #[test]
+    fn custom_rule_can_be_configured() {
+        // Contoh: PLATE_SUFFIX_MAX=2 -> "W 8770 KE" (2 huruf) lolos, 3 huruf tidak
+        let rule = FormatRule { suffix_max: 2, ..FormatRule::default() };
+        assert_eq!(normalize_plate_with(&rule, "W 8770 KE").as_deref(), Some("W8770KE"));
+        assert!(normalize_plate_with(&rule, "B 1234 XYZ").is_none());
+
+        // Contoh: PLATE_REQUIRE_DIGITS=false -> teks tanpa angka ikut lolos
+        let lax = FormatRule { require_digits: false, ..FormatRule::default() };
+        assert!(normalize_plate_with(&FormatRule::default(), "Trucks").is_none());
+        assert_eq!(normalize_plate_with(&lax, "Trucks").as_deref(), Some("TRUCKS"));
+
+        // Contoh: PLATE_MIN_LEN=4 -> plat 3 karakter ditolak
+        let min4 = FormatRule { min_len: 4, ..FormatRule::default() };
+        assert_eq!(normalize_plate_with(&FormatRule::default(), "B 1 A").as_deref(), Some("B1A"));
+        assert!(normalize_plate_with(&min4, "B 1 A").is_none());
     }
 
     #[test]

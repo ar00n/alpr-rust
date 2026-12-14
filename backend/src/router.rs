@@ -96,6 +96,7 @@ pub fn build_router(state: AppState) -> Router {
             handlers::delete_display_key
         ))
         .routes(routes!(handlers::update_display_config))
+        .routes(routes!(handlers::get_tuning, handlers::update_tuning))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

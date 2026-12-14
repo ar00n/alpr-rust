@@ -2,6 +2,7 @@ import { useAuthStore } from "../store/useAuthStore";
 import EngineSettings from "./settings/EngineSettings";
 import CamerasSettings from "./settings/CamerasSettings";
 import DisplayKeySettings from "./settings/DisplayKeySettings";
+import TuningSettings from "./settings/TuningSettings";
 import StorageSettings from "./settings/StorageSettings";
 import UserManagement from "./settings/UserManagement";
 
@@ -24,6 +25,7 @@ export default function Settings() {
         <StorageSettings />
         <DisplayKeySettings />
         <EngineSettings />
+        <TuningSettings />
       </div>
 
       {/* Right Column Stack */}

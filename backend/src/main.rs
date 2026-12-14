@@ -2,6 +2,7 @@ mod actions;
 mod auth;
 mod camera_auth;
 mod cameras;
+mod config;
 mod crypto;
 mod db;
 mod error;
@@ -64,6 +65,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let db = db::init_db().await?;
+    match config::load_overrides(&db).await {
+        Ok(count) if count > 0 => tracing::info!("⚙️  {} pengaturan lanjutan dimuat dari DB", count),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Gagal memuat pengaturan lanjutan: {}", e),
+    }
     let snapshot_dir = std::env::var("SNAPSHOT_DIR").unwrap_or_else(|_| "snapshots".to_string());
     std::fs::create_dir_all(&snapshot_dir).unwrap();
 
@@ -155,7 +161,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .or(Some(24));
         let trim_cfg = pipeline_config_tx.subscribe();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+            let trim_secs = crate::config::u64_var("TRIM_INTERVAL_SECS", 300).max(10);
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(trim_secs));
             ticker.tick().await; // tick pertama langsung
             loop {
                 ticker.tick().await;
@@ -192,7 +199,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_default()
                 .to_string();
 
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(86_400));
+            let backup_secs = crate::config::u64_var("BACKUP_INTERVAL_SECS", 86_400).max(60);
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(backup_secs));
             loop {
                 ticker.tick().await;
 
@@ -256,7 +264,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = std::fs::copy(enc_key, key_dir.join("encryption_key.txt"));
                 }
 
-                prune_backups(&backup_dir, 7);
+                prune_backups(&backup_dir, crate::config::usize_var("BACKUP_KEEP", 7).max(1));
             }
         });
     }

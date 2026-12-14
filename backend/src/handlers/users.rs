@@ -60,8 +60,13 @@ pub async fn create_user(
 }
 
 /// Maksimal percobaan login gagal per username dalam jendela waktu ini.
-const LOGIN_MAX_ATTEMPTS: u32 = 5;
-const LOGIN_WINDOW_SECS: u64 = 300;
+fn login_max_attempts() -> u32 {
+    crate::config::u32_var("login_max_attempts()", 5).max(1)
+}
+
+fn login_window_secs() -> u64 {
+    crate::config::u64_var("login_window_secs()", 300).max(1)
+}
 
 fn login_throttle(state: &AppState, username: &str, failed: bool) -> Result<(), AppError> {
     let mut attempts = state
@@ -75,14 +80,14 @@ fn login_throttle(state: &AppState, username: &str, failed: bool) -> Result<(), 
     }
 
     let entry = attempts.entry(username.to_string()).or_insert((0, Instant::now()));
-    if entry.1.elapsed().as_secs() > LOGIN_WINDOW_SECS {
+    if entry.1.elapsed().as_secs() > login_window_secs() {
         *entry = (1, Instant::now());
         return Ok(());
     }
 
     entry.0 += 1;
-    if entry.0 >= LOGIN_MAX_ATTEMPTS {
-        let sisa = LOGIN_WINDOW_SECS.saturating_sub(entry.1.elapsed().as_secs());
+    if entry.0 >= login_max_attempts() {
+        let sisa = login_window_secs().saturating_sub(entry.1.elapsed().as_secs());
         tracing::warn!("[AUTH] login terkunci sementara: {}", username);
         return Err(AppError::too_many_requests(format!(
             "Terlalu banyak percobaan login. Coba lagi dalam {} detik.",
@@ -115,8 +120,8 @@ pub async fn login_user(
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some((count, first)) = attempts.get(&payload.username) {
-            if *count >= LOGIN_MAX_ATTEMPTS && first.elapsed().as_secs() <= LOGIN_WINDOW_SECS {
-                let sisa = LOGIN_WINDOW_SECS.saturating_sub(first.elapsed().as_secs());
+            if *count >= login_max_attempts() && first.elapsed().as_secs() <= login_window_secs() {
+                let sisa = login_window_secs().saturating_sub(first.elapsed().as_secs());
                 return Err(AppError::too_many_requests(format!(
                     "Terlalu banyak percobaan login. Coba lagi dalam {} detik.",
                     sisa
@@ -153,7 +158,8 @@ pub async fn login_user(
     login_throttle(&state, &payload.username, false)?;
 
     let now = Utc::now();
-    let expires_at = now + Duration::weeks(1);
+    let ttl_days = crate::config::i64_var("JWT_TTL_DAYS", 7).clamp(1, 365);
+    let expires_at = now + Duration::days(ttl_days);
 
     let claims = Claims {
         sub: payload.username.clone(),

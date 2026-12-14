@@ -68,7 +68,7 @@ pub async fn save_crop(
             .as_millis();
 
         let (x1, y1, x2, y2) = bbox;
-        let pad = 6.0_f32;
+        let pad = crate::config::f32_var("SNAPSHOT_CROP_PADDING", 6.0);
         let cx1 = (x1 - pad).max(0.0).min(width.saturating_sub(1) as f32) as u32;
         let cy1 = (y1 - pad).max(0.0).min(height.saturating_sub(1) as f32) as u32;
         let cx2 = (x2 + pad).max(0.0).min(width.saturating_sub(1) as f32) as u32;
@@ -89,10 +89,15 @@ pub async fn save_crop(
 
         let crop = dynamic_img
             .crop_imm(cx1, cy1, cw, ch)
-            .resize(cw * 3, ch * 3, image::imageops::FilterType::Lanczos3);
+            .resize(
+                cw * crate::config::u32_var("SNAPSHOT_CROP_UPSCALE", 3).clamp(1, 8),
+                ch * crate::config::u32_var("SNAPSHOT_CROP_UPSCALE", 3).clamp(1, 8),
+                image::imageops::FilterType::Lanczos3,
+            );
 
         let encoder = Encoder::from_image(&crop).ok()?;
-        let encoded_webp = encoder.encode(85.0);
+        let crop_quality = crate::config::f32_var("SNAPSHOT_CROP_QUALITY", 85.0).clamp(20.0, 95.0);
+        let encoded_webp = encoder.encode(crop_quality);
 
         let filename = format!("{}_{}_crop.webp", plate_string, timestamp);
         fs::write(format!("{snapshot_dir}/{filename}"), &*encoded_webp).ok()?;

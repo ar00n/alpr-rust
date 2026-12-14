@@ -8,6 +8,7 @@ pub mod plates;
 pub mod settings;
 pub mod snapshots;
 pub mod stream;
+pub mod tuning;
 pub mod users;
 pub mod ws;
 
@@ -20,5 +21,6 @@ pub use plates::*;
 pub use settings::*;
 pub use snapshots::*;
 pub use stream::*;
+pub use tuning::*;
 pub use users::*;
 pub use ws::*;

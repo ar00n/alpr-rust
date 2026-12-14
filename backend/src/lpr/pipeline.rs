@@ -32,19 +32,13 @@ impl LprPipeline {
         ocr_model_path: &str,
         ocr_dict_path: &str,
     ) -> Result<Self, Box<dyn Error>> {
-        let detector = YoloDetector::new(yolo_model_path, 640)?;
+        let detector_input = crate::config::u32_var("PLATE_DETECTOR_INPUT", 640).clamp(320, 1280);
+        let detector = YoloDetector::new(yolo_model_path, detector_input)?;
         let recognizer = PaddleOcr::new(ocr_model_path, ocr_dict_path)?;
 
-        let tile_grid: u32 = std::env::var("PLATE_TILE_GRID")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(1)
-            .clamp(1, 4);
-        let tile_overlap: f32 = std::env::var("PLATE_TILE_OVERLAP")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(0.15)
-            .clamp(0.0, 0.4);
+        let tile_grid: u32 = crate::config::u32_var("PLATE_TILE_GRID", 1).clamp(1, 4);
+        let tile_overlap: f32 =
+            crate::config::f32_var("PLATE_TILE_OVERLAP", 0.15).clamp(0.0, 0.4);
 
         if tile_grid > 1 {
             tracing::info!(
@@ -85,7 +79,8 @@ impl LprPipeline {
             }
         }
 
-        Ok(detection::nms(all, 0.45))
+        let nms_iou = crate::config::f32_var("PLATE_NMS_IOU", 0.45).clamp(0.1, 0.9);
+        Ok(detection::nms(all, nms_iou))
     }
 
     /// Mengembalikan kandidat plat + counter funnel engine (OCR/penolakan normalisasi).
