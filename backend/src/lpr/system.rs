@@ -56,6 +56,26 @@ pub fn start_lpr_system(
             Fast(FastAlprClient),
         }
 
+        let engine_name = if engine_mode.eq_ignore_ascii_case("fastalpr") {
+            "fastalpr"
+        } else {
+            "rust"
+        };
+
+        let store_unconfirmed = std::env::var("STORE_UNCONFIRMED")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let unconfirmed_min_conf: f32 = std::env::var("UNCONFIRMED_MIN_CONFIDENCE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.85);
+        if store_unconfirmed {
+            tracing::info!(
+                "[LPR] mode monitoring: kandidat single-vote >= {:.2} disimpan sebagai UNCONFIRMED",
+                unconfirmed_min_conf
+            );
+        }
+
         let mut engine = if engine_mode.eq_ignore_ascii_case("fastalpr") {
             Engine::Fast(FastAlprClient::new(fastalpr_url))
         } else {
@@ -83,6 +103,10 @@ pub fn start_lpr_system(
             vote_window
         );
 
+        // Cooldown terpisah untuk kandidat UNCONFIRMED (mencegah banjir baris).
+        let unconfirmed_cache: Cache<(i64, String), ()> = Cache::builder()
+            .time_to_idle(Duration::from_secs(60))
+            .build();
         let votes: Cache<(i64, String), u32> = Cache::builder()
             .time_to_live(Duration::from_secs(vote_window))
             .build();
@@ -183,6 +207,39 @@ pub fn start_lpr_system(
                                 min_votes,
                                 camera_id
                             );
+
+                            // Mode monitoring: simpan kandidat single-vote sebagai
+                            // UNCONFIRMED (tidak pernah dipakai untuk gate akses).
+                            if store_unconfirmed
+                                && seen == 1
+                                && confidence >= unconfirmed_min_conf
+                                && unconfirmed_cache.get(&key).is_none()
+                            {
+                                unconfirmed_cache.insert(key.clone(), ());
+                                let event = PlateEvent {
+                                    camera_id,
+                                    plate,
+                                    raw_text: candidate.raw,
+                                    raw_scores: candidate.raw_scores,
+                                    confidence,
+                                    bbox: (
+                                        candidate.bbox.x1,
+                                        candidate.bbox.y1,
+                                        candidate.bbox.x2,
+                                        candidate.bbox.y2,
+                                    ),
+                                    frame: frame.clone(),
+                                    captured_at: frame.captured_at,
+                                    processed_at: chrono::Utc::now(),
+                                    queue_latency_ms,
+                                    processing_latency_ms,
+                                    engine: engine_name.to_string(),
+                                    detection_status: "UNCONFIRMED".to_string(),
+                                };
+                                if event_tx.blocking_send(event).is_err() {
+                                    break;
+                                }
+                            }
                             continue;
                         }
 
@@ -204,6 +261,12 @@ pub fn start_lpr_system(
                             confidence,
                             bbox: (x1, y1, x2, y2),
                             frame: frame.clone(),
+                            captured_at: frame.captured_at,
+                            processed_at: chrono::Utc::now(),
+                            queue_latency_ms,
+                            processing_latency_ms,
+                            engine: engine_name.to_string(),
+                            detection_status: "CONFIRMED".to_string(),
                         };
 
                         if event_tx.blocking_send(event).is_err() {
@@ -238,7 +301,12 @@ pub fn start_lpr_system(
 
                     // Branch A: Persistence Task
                     tasks.spawn(async move {
-                        let snapshot_path = snapshot::save(&event_for_db.frame, &event_for_db.plate, &snapshot_dir).await;
+                        // UNCONFIRMED tidak menyimpan full-frame (hemat disk); crop tetap.
+                        let snapshot_path = if event_for_db.detection_status == "CONFIRMED" {
+                            snapshot::save(&event_for_db.frame, &event_for_db.plate, &snapshot_dir).await
+                        } else {
+                            None
+                        };
                         let crop_path = snapshot::save_crop(
                             &event_for_db.frame,
                             event_for_db.bbox,
@@ -269,6 +337,10 @@ pub fn start_lpr_system(
                     let gate_enabled = config_rx.borrow().gate_enabled;
 
                     tasks.spawn(async move {
+                        // Kandidat UNCONFIRMED tidak boleh memicu gate/access control.
+                        if event_for_gate.detection_status != "CONFIRMED" {
+                            return;
+                        }
                         if !gate_enabled {
                             crate::metrics::bump(&crate::metrics::GATE_SKIPPED);
                             tracing::info!(

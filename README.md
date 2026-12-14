@@ -155,6 +155,12 @@ mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key
 | `RTSP_STALE_WARNING_SECS` | `15` | Umur frame yang dianggap lambat (status `degraded`) |
 | `RTSP_STALE_RESTART_SECS` | `30` | Umur frame yang memicu restart pipeline oleh watchdog |
 | `RTSP_RECONNECT_INITIAL_SECS` / `RTSP_RECONNECT_MAX_SECS` | `1` / `30` | Backoff reconnect GStreamer |
+| `PLATE_MIN_VOTES` / `PLATE_VOTE_WINDOW_SECS` | `2` / `5` | Voting sebelum event CONFIRMED |
+| `STORE_UNCONFIRMED` | `0` | `1` = simpan kandidat single-vote sebagai UNCONFIRMED (monitoring) |
+| `UNCONFIRMED_MIN_CONFIDENCE` | `0.85` | Ambang confidence kandidat UNCONFIRMED |
+| `UNCONFIRMED_RETENTION_HOURS` | `24` | Retensi khusus UNCONFIRMED |
+| `SNAPSHOT_QUALITY` | `70` | Kualitas WebP snapshot full-frame (evidence) |
+| `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRY_MAX` | `10` / `2` | Timeout & retry HTTP action |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,
 > kredensial kamera tidak bisa didekripsi dan harus diisi ulang.
@@ -191,6 +197,28 @@ RTSP per kamera → GStreamer (videorate = fps kamera)
 | `GET` | `/api/health`, `/api/stats` | Status & metrik |
 
 ---
+
+## 💾 Backup & Restore
+
+Backup otomatis berjalan saat start lalu setiap 24 jam ke `BACKUP_DIR` (`/app/data/backups`):
+
+- dibuat dengan `VACUUM INTO` (konsisten walau DB aktif), fallback ke `wal_checkpoint + copy`;
+- disertai `PRAGMA integrity_check` yang hasilnya dilog;
+- folder `keys/` (Ed25519 + `encryption_key.txt`, permission `600`) ikut disalin —
+  **tanpa file ini kredensial RTSP tidak bisa didekripsi**;
+- disimpan 7 file terakhir, yang lebih lama dihapus otomatis.
+
+Restore (hentikan backend dulu agar tidak ada penulis aktif):
+
+```bash
+docker compose stop backend
+docker run --rm -v tilapia_backend_data:/data   -v /path/backup:/backup alpine:3   sh -c "cp /backup/anpr-YYYYMMDD-HHMMSS.db /data/anpr.db && cp -r /backup/keys /data/"
+docker compose start backend
+```
+
+Retensi: `trim_history` hanya menghapus `CONFIRMED`/`UNCONFIRMED`; baris `VERIFIED`/
+`CORRECTED` (dataset bukti) **tidak pernah** dihapus otomatis, dan snapshot/crop miliknya
+dilindungi dari pembersihan berbasis batas ukuran.
 
 ## 📏 Batasan yang perlu diketahui
 
@@ -241,5 +269,27 @@ docker run --rm -v "$PWD:/app" -v "$PWD/backend/models:/models:ro" \
 
 ## 📄 Lisensi
 
-MIT — sama seperti proyek asal. Kredit untuk [ar00n/alpr-rust](https://github.com/ar00n/alpr-rust)
-sebagai dasar proyek ini.
+**Kode proyek ini: GNU AGPL-3.0** (lihat [`LICENSE`](./LICENSE)). Ini sama dengan lisensi
+proyek asal [ar00n/alpr-rust](https://github.com/ar00n/alpr-rust) yang menjadi dasar fork ini.
+
+Konsekuensi praktis AGPL: jika Anda menjalankan layanan ini dan membukanya untuk pihak lain
+lewat jaringan, Anda wajib menyediakan source code versi yang Anda jalankan (termasuk
+modifikasi). Untuk pemakaian internal tertutup, kewajiban distribusi tidak berlaku — namun
+tetap konsultasikan dengan pihak legal Anda sebelum distribusi komersial.
+
+### Komponen & model pihak ketiga
+
+| Komponen | Lisensi | Catatan |
+|---|---|---|
+| [alpr-rust](https://github.com/ar00n/alpr-rust) (dasar fork) | AGPL-3.0 | atribusi wajib |
+| [FastALPR](https://github.com/ankandrew/fast-alpr) + modelnya | MIT | sidecar opsional (`alpr-ocr/`) |
+| PaddleOCR `PP-OCRv6_small_rec` | Apache-2.0 (upstream PaddleOCR) | bobot model disertakan di repo |
+| `number-plate-yolo26n.onnx` | **perlu verifikasi** | asal bobot tidak terdokumentasi di repo asal |
+| Font `DejaVuSans.ttf` | Bitstream Vera / DejaVu (bebas) | dipakai untuk anotasi |
+
+> ⚠️ Bobot model tidak memiliki metadata lisensi di repo ini. Sebelum distribusi komersial,
+> verifikasi asal-usul `number-plate-yolo26n.onnx` dan bobot OCR.
+
+### Atribusi
+Dibangun di atas [ar00n/alpr-rust](https://github.com/ar00n/alpr-rust). Terima kasih kepada
+penulis aslinya.

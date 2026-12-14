@@ -31,7 +31,8 @@ pub fn build_router(state: AppState) -> Router {
     let public_routes = OpenApiRouter::new()
         .routes(routes!(handlers::websocket_handler))
         .routes(routes!(handlers::login_user))
-        .routes(routes!(handlers::health::health));
+        .routes(routes!(handlers::health::health))
+        .routes(routes!(handlers::health::ready));
 
     let auth_routes = OpenApiRouter::new()
         .routes(routes!(handlers::get_history_handler))

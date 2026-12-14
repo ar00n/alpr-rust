@@ -65,6 +65,33 @@ pub async fn stats() -> Json<serde_json::Value> {
     Json(crate::metrics::snapshot())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/ready",
+    responses(
+        (status = 200, description = "Siap melayani"),
+        (status = 503, description = "Belum siap (DB atau kamera)")
+    ),
+    tag = "Health"
+)]
+/// Readiness: dipakai Docker HEALTHCHECK. Berbeda dari /api/health yang detail.
+pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
+    let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+        .is_ok();
+
+    let (total, running, _) = state.cameras.summary().await;
+    // Tanpa kamera terdaftar tetap dianggap siap (monitoring-only / baru setup).
+    let cameras_ok = total == 0 || running > 0;
+
+    let code = if db_ok && cameras_ok { 200 } else { 503 };
+    (
+        axum::http::StatusCode::from_u16(code).unwrap(),
+        Json(serde_json::json!({ "ready": db_ok && cameras_ok, "db": db_ok, "cameras_running": running })),
+    )
+}
+
 /// Ambang status kamera (detik). Bisa diatur lewat env.
 pub fn thresholds() -> (u64, u64) {
     let warn = std::env::var("RTSP_STALE_WARNING_SECS")

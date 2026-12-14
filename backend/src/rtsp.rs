@@ -203,6 +203,7 @@ pub async fn start_rtsp_ingest(
                         width,
                         height,
                         enqueued_at: std::time::Instant::now(),
+                        captured_at: chrono::Utc::now(),
                     };
 
                     let now = SystemTime::now()

@@ -99,7 +99,16 @@ pub async fn get_history_handler(
             is_correct,
             corrected_plate,
             verified_at,
-            raw_scores
+            raw_scores,
+            detection_status,
+            captured_at,
+            processed_at,
+            created_at,
+            processing_latency_ms,
+            queue_latency_ms,
+            engine,
+            bbox,
+            source_timestamp
         FROM plate_reads
         WHERE (?1 IS NULL OR plate LIKE ?1)
           AND (?4 IS NULL OR camera_id = ?4)
@@ -164,11 +173,14 @@ pub async fn verify_plate(
         }
     };
 
+    let status = if payload.correct { "VERIFIED" } else { "CORRECTED" };
+
     sqlx::query(
-        "UPDATE plate_reads SET is_correct = ?, corrected_plate = ?, verified_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE plate_reads SET is_correct = ?, corrected_plate = ?, verified_at = CURRENT_TIMESTAMP,          detection_status = ? WHERE id = ?",
     )
     .bind(payload.correct)
     .bind(&corrected)
+    .bind(status)
     .bind(id)
     .execute(&state.db)
     .await
@@ -177,7 +189,9 @@ pub async fn verify_plate(
     let read = sqlx::query_as::<_, PlateRead>(
         r#"
         SELECT id, plate, confidence, snapshot_image, timestamp, was_allowed, camera_id,
-               plate_raw, plate_crop, is_correct, corrected_plate, verified_at
+               plate_raw, plate_crop, is_correct, corrected_plate, verified_at, raw_scores,
+               detection_status, captured_at, processed_at, created_at,
+               processing_latency_ms, queue_latency_ms, engine, bbox, source_timestamp
         FROM plate_reads WHERE id = ?
         "#,
     )

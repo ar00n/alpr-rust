@@ -24,13 +24,21 @@ pub async fn save(frame: &VideoFrame, plate: &str, snapshot_dir: &str) -> Option
             ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(width, height, map.as_slice().to_vec())?;
         let dynamic_img = DynamicImage::ImageRgb8(img_buf);
 
-        // Range: 0.0 (max compression / lowest quality) to 100.0 (best quality)
-        let quality = 5.0;
+        // Evidence harus cukup jelas untuk investigasi; default 70 (bisa diatur).
+        // Live preview tetap memakai JPEG quality rendah di pipeline GStreamer.
+        let quality = std::env::var("SNAPSHOT_QUALITY")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(70.0)
+            .clamp(20.0, 95.0);
 
         let encoder = Encoder::from_image(&dynamic_img).ok()?;
         let encoded_webp = encoder.encode(quality);
 
-        fs::write(&filepath, &*encoded_webp).ok()?;
+        if let Err(e) = fs::write(&filepath, &*encoded_webp) {
+            tracing::error!("[SNAPSHOT] gagal menulis {}: {}", filepath, e);
+            return None;
+        }
 
         Some(format!("{}_{}.webp", plate_string, timestamp))
     })
@@ -96,8 +104,9 @@ pub async fn save_crop(
     .flatten()
 }
 
-/// New function to enforce the directory size limit
-pub async fn trim(snapshot_dir: &str, max_mb: u64) {
+/// Hapus file tertua sampai batas ukuran terpenuhi, kecuali `protected`
+/// (snapshot/crop milik deteksi terverifikasi yang masih dibutuhkan untuk dataset).
+pub async fn trim_protecting(snapshot_dir: &str, max_mb: u64, protected: Vec<String>) {
     if max_mb == 0 {
         return; // Guard to avoid wiping out the whole directory if set to 0.
     }
@@ -134,6 +143,14 @@ pub async fn trim(snapshot_dir: &str, max_mb: u64) {
         for (path, size, _) in files {
             if total_size <= limit_bytes {
                 break;
+            }
+            let keep = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| protected.iter().any(|p| p == name))
+                .unwrap_or(false);
+            if keep {
+                continue;
             }
             if fs::remove_file(&path).is_ok() {
                 total_size = total_size.saturating_sub(size);

@@ -1,6 +1,11 @@
 services:
   alpr-ocr:
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: ./alpr-ocr
       dockerfile: Dockerfile
@@ -9,8 +14,11 @@ services:
 
   backend:
     restart: unless-stopped
-    depends_on:
-      - alpr-ocr
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -31,6 +39,16 @@ services:
       - RTSP_STALE_RESTART_SECS=${RTSP_STALE_RESTART_SECS:-30}
       - RTSP_RECONNECT_INITIAL_SECS=${RTSP_RECONNECT_INITIAL_SECS:-1}
       - RTSP_RECONNECT_MAX_SECS=${RTSP_RECONNECT_MAX_SECS:-30}
+      # voting & mode monitoring
+      - PLATE_MIN_VOTES=${PLATE_MIN_VOTES:-2}
+      - PLATE_VOTE_WINDOW_SECS=${PLATE_VOTE_WINDOW_SECS:-5}
+      - STORE_UNCONFIRMED=${STORE_UNCONFIRMED:-0}
+      - UNCONFIRMED_MIN_CONFIDENCE=${UNCONFIRMED_MIN_CONFIDENCE:-0.85}
+      - UNCONFIRMED_RETENTION_HOURS=${UNCONFIRMED_RETENTION_HOURS:-24}
+      # evidence & webhook
+      - SNAPSHOT_QUALITY=${SNAPSHOT_QUALITY:-70}
+      - WEBHOOK_TIMEOUT_SECS=${WEBHOOK_TIMEOUT_SECS:-10}
+      - WEBHOOK_RETRY_MAX=${WEBHOOK_RETRY_MAX:-2}
     volumes:
       # Persist the SQLite database outside the container
       - backend_data:/app/data
@@ -38,6 +56,11 @@ services:
 
   frontend:
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: ./frontend
       dockerfile: Dockerfile

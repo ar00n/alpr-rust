@@ -148,6 +148,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let trim_db = db.clone();
         let trim_dir = snapshot_dir.clone();
+        // Retensi kandidat UNCONFIRMED (hanya relevan saat STORE_UNCONFIRMED aktif).
+        let unconfirmed_hours: Option<u64> = std::env::var("UNCONFIRMED_RETENTION_HOURS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .or(Some(24));
         let trim_cfg = pipeline_config_tx.subscribe();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
@@ -161,8 +166,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(days) = days {
                     crate::lpr::services::db::trim_history(days, &trim_db, &trim_dir).await;
                 }
+                if let Some(hours) = unconfirmed_hours {
+                    crate::lpr::services::db::trim_unconfirmed(hours, &trim_db, &trim_dir).await;
+                }
                 if let Some(mb) = mb {
-                    crate::lpr::services::snapshot::trim(&trim_dir, mb).await;
+                    // Snapshot/crop milik deteksi terverifikasi tidak boleh terhapus.
+                    let protected =
+                        crate::lpr::services::db::protected_files(&trim_db).await;
+                    crate::lpr::services::snapshot::trim_protecting(&trim_dir, mb, protected).await;
                 }
             }
         });
@@ -193,14 +204,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
                 let target = format!("{backup_dir}/anpr-{stamp}.db");
 
-                // Semua perubahan WAL ditulis ke file utama dulu supaya salinan konsisten.
-                let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                // Cara 1 (disarankan): VACUUM INTO — snapshot konsisten walau DB aktif.
+                let vacuum = sqlx::query("VACUUM INTO ?1")
+                    .bind(&target)
                     .execute(&backup_db)
                     .await;
 
-                match std::fs::copy(&db_path, &target) {
-                    Ok(bytes) => tracing::info!("[BACKUP] {} ({} KB)", target, bytes / 1024),
-                    Err(e) => tracing::error!("[BACKUP] gagal: {}", e),
+                if let Err(err) = vacuum {
+                    tracing::warn!(
+                        "[BACKUP] VACUUM INTO gagal ({}), fallback ke checkpoint + copy",
+                        err
+                    );
+                    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                        .execute(&backup_db)
+                        .await;
+                    if let Err(e) = std::fs::copy(&db_path, &target) {
+                        tracing::error!("[BACKUP] gagal menyalin DB: {}", e);
+                    }
+                }
+
+                match std::fs::metadata(&target) {
+                    Ok(meta) => tracing::info!("[BACKUP] {} ({} KB)", target, meta.len() / 1024),
+                    Err(e) => tracing::error!("[BACKUP] hasil backup tidak ditemukan: {}", e),
+                }
+
+                // Cek integritas database aktif (dan laporkan bila rusak).
+                match sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+                    .fetch_one(&backup_db)
+                    .await
+                {
+                    Ok(result) if result == "ok" => tracing::debug!("[BACKUP] integrity_check: ok"),
+                    Ok(result) => tracing::error!("[BACKUP] integrity_check: {}", result),
+                    Err(e) => tracing::error!("[BACKUP] integrity_check gagal dijalankan: {}", e),
+                }
+
+                // Kunci enkripsi wajib ikut backup, kalau tidak kredensial kamera
+                // tidak bisa didekripsi saat restore.
+                let key_dir = std::path::Path::new(&backup_dir).join("keys");
+                let _ = std::fs::create_dir_all(&key_dir);
+                for (env, default) in [
+                    ("PRIV_KEY_PATH", "data/keys/ed_private.pem"),
+                    ("PUB_KEY_PATH", "data/keys/ed_public.pem"),
+                ] {
+                    let source = std::env::var(env).unwrap_or_else(|_| default.to_string());
+                    if let Some(name) = std::path::Path::new(&source).file_name() {
+                        let _ = std::fs::copy(&source, key_dir.join(name));
+                    }
+                }
+                let enc_key = "data/keys/encryption_key.txt";
+                if std::path::Path::new(enc_key).exists() {
+                    let _ = std::fs::copy(enc_key, key_dir.join("encryption_key.txt"));
                 }
 
                 prune_backups(&backup_dir, 7);

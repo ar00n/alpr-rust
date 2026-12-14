@@ -1,4 +1,5 @@
 use reqwest::{Client, Method, Url};
+use std::time::Duration;
 use serde_json::Value;
 use std::net::IpAddr;
 use std::net::ToSocketAddrs;
@@ -91,7 +92,20 @@ pub async fn execute_action(
     let method = Method::from_bytes(method_str.to_uppercase().as_bytes())
         .map_err(|_| AppError::bad_request("Invalid method type."))?;
 
-    let client = Client::new();
+    // Timeout wajib: tanpa ini worker bisa menggantung saat endpoint lambat.
+    let timeout_secs: u64 = std::env::var("WEBHOOK_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let retry_max: u32 = std::env::var("WEBHOOK_RETRY_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(timeout_secs.max(1)))
+        .build()
+        .unwrap_or_else(|_| Client::new());
     let mut request = client.request(method, url);
 
     if let Some(headers_obj) = headers_val.and_then(|v| v.as_object()) {
@@ -155,13 +169,62 @@ pub async fn execute_action(
         request = request.body(final_body);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| AppError::bad_request(format!("Action failed to execute: {}", e)))?;
+    // Retry dengan backoff singkat: gerbang/endpoint lokal sering timeout sesaat.
+    let mut attempt = 0u32;
+    loop {
+        let cloned = request.try_clone();
+        let Some(req) = cloned else {
+            // body tidak bisa dikloning (stream) -> kirim sekali saja
+            let response = request
+                .send()
+                .await
+                .map_err(|e| AppError::bad_request(format!("Action failed to execute: {}", e)))?;
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            return Ok((status, body));
+        };
 
-    let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_else(|_| "".to_string());
+        match req.send().await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap_or_default();
 
-    Ok((status, body))
+                // Retry hanya untuk error server / rate limit.
+                let retryable = status >= 500 || status == 429;
+                if retryable && attempt < retry_max {
+                    attempt += 1;
+                    let wait = Duration::from_millis(300 * u64::from(attempt));
+                    tracing::warn!(
+                        "[ACTION] status {} -> retry {}/{} dalam {:?}",
+                        status,
+                        attempt,
+                        retry_max,
+                        wait
+                    );
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+
+                return Ok((status, body));
+            }
+            Err(err) => {
+                if attempt < retry_max {
+                    attempt += 1;
+                    let wait = Duration::from_millis(300 * u64::from(attempt));
+                    tracing::warn!(
+                        "[ACTION] gagal ({}), retry {}/{} dalam {:?}",
+                        err,
+                        attempt,
+                        retry_max,
+                        wait
+                    );
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                return Err(AppError::bad_request(format!(
+                    "Action failed to execute: {err}"
+                )));
+            }
+        }
+    }
 }

@@ -29,6 +29,16 @@ pub struct PlateRead {
     /// Plat yang seharusnya (dipakai saat is_correct = 0).
     pub corrected_plate: Option<String>,
     pub verified_at: Option<DateTime<Utc>>,
+    /// CONFIRMED | VERIFIED | CORRECTED | REJECTED | UNCONFIRMED
+    pub detection_status: String,
+    pub captured_at: Option<DateTime<Utc>>,
+    pub processed_at: Option<DateTime<Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub processing_latency_ms: Option<i64>,
+    pub queue_latency_ms: Option<i64>,
+    pub engine: Option<String>,
+    pub bbox: Option<String>,
+    pub source_timestamp: Option<String>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -234,6 +244,8 @@ pub struct VideoFrame {
     pub height: u32,
     /// Kapan frame diterima dari GStreamer (dipakai untuk queue_latency_ms).
     pub enqueued_at: std::time::Instant,
+    /// Waktu dinding (UTC) saat frame diterima server.
+    pub captured_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug)]
@@ -254,6 +266,16 @@ pub struct PlateEvent {
     pub confidence: f32,
     pub bbox: (f32, f32, f32, f32),
     pub frame: VideoFrame,
+    /// Waktu frame diterima server (UTC).
+    pub captured_at: DateTime<Utc>,
+    /// Waktu inferensi selesai (UTC).
+    pub processed_at: DateTime<Utc>,
+    pub queue_latency_ms: u64,
+    pub processing_latency_ms: u64,
+    /// "rust" atau "fastalpr".
+    pub engine: String,
+    /// CONFIRMED (lolos voting) atau UNCONFIRMED (kandidat single-vote, monitoring).
+    pub detection_status: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
