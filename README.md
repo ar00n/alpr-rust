@@ -176,6 +176,8 @@ mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key
 | `UNCONFIRMED_RETENTION_HOURS` | `24` | Retensi khusus UNCONFIRMED |
 | `SNAPSHOT_QUALITY` | `70` | Kualitas WebP snapshot full-frame (evidence) |
 | `PLATE_DETECTOR_CONF` | `0.45` | Ambang skor detektor; turunkan (mis. 0.2) untuk plat kecil — pakai ROI ketat agar FP tidak naik |
+| `PLATE_TILE_GRID` | `1` | `2`+ = deteksi per-tile N×N di dalam ROI (plat kecil dapat lebih banyak piksel). Biaya: N² inferensi per frame. **Belum terbukti lebih baik dari ROI ketat pada uji sintetis** — aktifkan hanya setelah diukur dengan frame nyata |
+| `PLATE_TILE_OVERLAP` | `0.15` | Overlap antar tile (fraksi 0–0.4) |
 | `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRY_MAX` | `10` / `2` | Timeout & retry HTTP action |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,

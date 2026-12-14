@@ -1,8 +1,8 @@
 use std::error::Error;
 
-use image::{DynamicImage, ImageBuffer, Rgb};
+use image::{DynamicImage, GenericImageView, ImageBuffer, Rgb};
 
-use crate::lpr::detection::{BoundingBox, YoloDetector};
+use crate::lpr::detection::{self, BoundingBox, YoloDetector};
 use crate::lpr::plate::normalize_plate;
 use crate::lpr::recognition::PaddleOcr;
 use crate::lpr::utils;
@@ -21,6 +21,9 @@ pub struct PlateCandidate {
 pub struct LprPipeline {
     detector: YoloDetector,
     recognizer: PaddleOcr,
+    /// Grid tiling (N×N) di dalam ROI. 1 = deteksi biasa (default).
+    tile_grid: u32,
+    tile_overlap: f32,
 }
 
 impl LprPipeline {
@@ -31,10 +34,58 @@ impl LprPipeline {
     ) -> Result<Self, Box<dyn Error>> {
         let detector = YoloDetector::new(yolo_model_path, 640)?;
         let recognizer = PaddleOcr::new(ocr_model_path, ocr_dict_path)?;
+
+        let tile_grid: u32 = std::env::var("PLATE_TILE_GRID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(1)
+            .clamp(1, 4);
+        let tile_overlap: f32 = std::env::var("PLATE_TILE_OVERLAP")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.15)
+            .clamp(0.0, 0.4);
+
+        if tile_grid > 1 {
+            tracing::info!(
+                "[LPR] ROI tiling aktif: {}x{} (overlap {:.0}%)",
+                tile_grid,
+                tile_grid,
+                tile_overlap * 100.0
+            );
+        }
+
         Ok(Self {
             detector,
             recognizer,
+            tile_grid,
+            tile_overlap,
         })
+    }
+
+    /// Deteksi pada seluruh `img`, atau per-tile (ROI tiling) bila diaktifkan.
+    /// Semua bbox dikembalikan dalam koordinat `img`.
+    fn detect_any(&mut self, img: &DynamicImage) -> Result<Vec<BoundingBox>, Box<dyn Error>> {
+        if self.tile_grid <= 1 {
+            return self.detector.detect(img);
+        }
+
+        let (width, height) = img.dimensions();
+        let rects = detection::tile_rects(width, height, self.tile_grid, self.tile_overlap);
+
+        let mut all = Vec::new();
+        for (x1, y1, x2, y2) in rects {
+            let tile = img.crop_imm(x1, y1, x2 - x1, y2 - y1);
+            for mut bbox in self.detector.detect(&tile)? {
+                bbox.x1 += x1 as f32;
+                bbox.x2 += x1 as f32;
+                bbox.y1 += y1 as f32;
+                bbox.y2 += y1 as f32;
+                all.push(bbox);
+            }
+        }
+
+        Ok(detection::nms(all, 0.45))
     }
 
     /// Mengembalikan kandidat plat + counter funnel engine (OCR/penolakan normalisasi).
@@ -71,7 +122,7 @@ impl LprPipeline {
             None => (0.0, 0.0, img),
         };
 
-        let bboxes = self.detector.detect(&img)?;
+        let bboxes = self.detect_any(&img)?;
 
         let mut results = Vec::new();
         let mut counters = crate::metrics::EngineCounters::default();

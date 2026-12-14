@@ -21,6 +21,66 @@ pub struct BoundingBox {
     pub class_id: usize,
 }
 
+/// Kotak (x, y, w, h) untuk tiap tile pada grid N×N dengan overlap (fraksi).
+/// Dipakai oleh pipeline Rust maupun jalur FastALPR.
+pub fn tile_rects(width: u32, height: u32, grid: u32, overlap: f32) -> Vec<(u32, u32, u32, u32)> {
+    if grid <= 1 || width < 64 || height < 64 {
+        return vec![(0, 0, width, height)];
+    }
+
+    let grid = grid.min(4);
+    let tw = width as f32 / grid as f32;
+    let th = height as f32 / grid as f32;
+    let ov_x = tw * overlap.clamp(0.0, 0.4);
+    let ov_y = th * overlap.clamp(0.0, 0.4);
+
+    let mut rects = Vec::with_capacity((grid * grid) as usize);
+    for gy in 0..grid {
+        for gx in 0..grid {
+            let x1 = ((gx as f32 * tw) - ov_x).max(0.0) as u32;
+            let y1 = ((gy as f32 * th) - ov_y).max(0.0) as u32;
+            let x2 = (((gx + 1) as f32 * tw) + ov_x).min(width as f32) as u32;
+            let y2 = (((gy + 1) as f32 * th) + ov_y).min(height as f32) as u32;
+            if x2 > x1 && y2 > y1 {
+                rects.push((x1, y1, x2, y2));
+            }
+        }
+    }
+    rects
+}
+
+pub fn iou(a: &BoundingBox, b: &BoundingBox) -> f32 {
+    let x1 = a.x1.max(b.x1);
+    let y1 = a.y1.max(b.y1);
+    let x2 = a.x2.min(b.x2);
+    let y2 = a.y2.min(b.y2);
+    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
+    let area_a = (a.x2 - a.x1).max(0.0) * (a.y2 - a.y1).max(0.0);
+    let area_b = (b.x2 - b.x1).max(0.0) * (b.y2 - b.y1).max(0.0);
+    let union = area_a + area_b - inter;
+    if union <= 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+/// Non-maximum suppression untuk menggabungkan hasil dari beberapa tile.
+pub fn nms(mut boxes: Vec<BoundingBox>, threshold: f32) -> Vec<BoundingBox> {
+    boxes.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut keep: Vec<BoundingBox> = Vec::new();
+    for candidate in boxes {
+        if keep
+            .iter()
+            .all(|k| k.class_id != candidate.class_id || iou(&candidate, k) <= threshold)
+        {
+            keep.push(candidate);
+        }
+    }
+    keep
+}
+
 pub struct YoloDetector {
     session: Session,
     input_size: u32,
@@ -187,5 +247,44 @@ impl YoloDetector {
             return 0.0;
         }
         intersection / (area1 + area2 - intersection)
+    }
+}
+
+#[cfg(test)]
+mod tiling_tests {
+    use super::*;
+
+    fn bbox(x1: f32, y1: f32, x2: f32, y2: f32, score: f32) -> BoundingBox {
+        BoundingBox { x1, y1, x2, y2, score, class_id: 0 }
+    }
+
+    #[test]
+    fn grid_1_returns_full_frame() {
+        assert_eq!(tile_rects(1920, 1080, 1, 0.15), vec![(0, 0, 1920, 1080)]);
+    }
+
+    #[test]
+    fn grid_2_covers_whole_area_with_overlap() {
+        let rects = tile_rects(1920, 1080, 2, 0.15);
+        assert_eq!(rects.len(), 4);
+        // tile pertama & terakhir tetap dalam batas frame
+        assert_eq!(rects[0].0, 0);
+        assert_eq!(rects[0].1, 0);
+        assert_eq!(rects.last().unwrap().2, 1920);
+        assert_eq!(rects.last().unwrap().3, 1080);
+        // ukuran tile lebih besar dari setengah karena overlap
+        assert!(rects[0].2 > 960);
+    }
+
+    #[test]
+    fn nms_merges_duplicate_detections_from_adjacent_tiles() {
+        let boxes = vec![
+            bbox(100.0, 100.0, 180.0, 120.0, 0.8),
+            bbox(104.0, 101.0, 182.0, 121.0, 0.7), // duplikat tile sebelah
+            bbox(500.0, 300.0, 580.0, 320.0, 0.6), // objek lain
+        ];
+        let merged = nms(boxes, 0.45);
+        assert_eq!(merged.len(), 2);
+        assert!((merged[0].score - 0.8).abs() < 1e-6);
     }
 }

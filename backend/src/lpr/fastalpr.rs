@@ -102,6 +102,47 @@ impl FastAlprClient {
     }
 }
 
+/// Frame RGB -> daftar JPEG per tile (ROI dulu, lalu grid tile di dalamnya).
+/// Dipakai jalur FastALPR saat `PLATE_TILE_GRID > 1`.
+pub fn tile_jpegs(
+    frame: &[u8],
+    width: u32,
+    height: u32,
+    roi: Option<Roi>,
+    quality: u8,
+    grid: u32,
+    overlap: f32,
+) -> Vec<(Vec<u8>, (f32, f32))> {
+    let Some(img) = image::RgbImage::from_raw(width, height, frame.to_vec()) else {
+        return Vec::new();
+    };
+    let dynamic = image::DynamicImage::ImageRgb8(img);
+
+    let (roi_img, roi_offset) = match roi {
+        Some(roi) => {
+            let (x, y, w, h) = roi.to_pixels(width, height);
+            if w == 0 || h == 0 {
+                (dynamic, (0.0, 0.0))
+            } else {
+                (dynamic.crop_imm(x, y, w, h), (x as f32, y as f32))
+            }
+        }
+        None => (dynamic, (0.0, 0.0)),
+    };
+
+    let (w, h) = (roi_img.width(), roi_img.height());
+    let mut out = Vec::new();
+    for (x1, y1, x2, y2) in crate::lpr::detection::tile_rects(w, h, grid, overlap) {
+        let tile = roi_img.crop_imm(x1, y1, x2 - x1, y2 - y1);
+        let mut jpeg = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality);
+        if encoder.encode_image(&tile).is_ok() {
+            out.push((jpeg, (roi_offset.0 + x1 as f32, roi_offset.1 + y1 as f32)));
+        }
+    }
+    out
+}
+
 /// Frame RGB mentah -> JPEG (dipotong ROI bila ada). Mengembalikan juga offset crop.
 pub fn frame_to_jpeg(
     frame: &[u8],

@@ -56,6 +56,17 @@ pub fn start_lpr_system(
             Fast(FastAlprClient),
         }
 
+        let tile_grid: u32 = std::env::var("PLATE_TILE_GRID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(1)
+            .clamp(1, 4);
+        let tile_overlap: f32 = std::env::var("PLATE_TILE_OVERLAP")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.15)
+            .clamp(0.0, 0.4);
+
         let engine_name = if engine_mode.eq_ignore_ascii_case("fastalpr") {
             "fastalpr"
         } else {
@@ -154,18 +165,60 @@ pub fn start_lpr_system(
                     out
                 }
                 Engine::Fast(client) => {
-                    let encoded = crate::lpr::fastalpr::frame_to_jpeg(
-                        map.as_slice(),
-                        frame.width,
-                        frame.height,
-                        roi,
-                        90,
-                    );
-                    drop(map); // lepas buffer sebelum menunggu HTTP
+                    if tile_grid <= 1 {
+                        let encoded = crate::lpr::fastalpr::frame_to_jpeg(
+                            map.as_slice(),
+                            frame.width,
+                            frame.height,
+                            roi,
+                            90,
+                        );
+                        drop(map); // lepas buffer sebelum menunggu HTTP
 
-                    match encoded {
-                        Some((jpeg, offset)) => rt.block_on(client.detect(jpeg, offset)),
-                        None => Err("gagal encode frame -> JPEG".to_string()),
+                        match encoded {
+                            Some((jpeg, offset)) => rt.block_on(client.detect(jpeg, offset)),
+                            None => Err("gagal encode frame -> JPEG".to_string()),
+                        }
+                    } else {
+                        let tiles = crate::lpr::fastalpr::tile_jpegs(
+                            map.as_slice(),
+                            frame.width,
+                            frame.height,
+                            roi,
+                            90,
+                            tile_grid,
+                            tile_overlap,
+                        );
+                        drop(map);
+
+                        let mut merged: std::collections::HashMap<String, PlateCandidate> =
+                            std::collections::HashMap::new();
+                        let mut counters = crate::metrics::EngineCounters::default();
+
+                        for (jpeg, offset) in tiles {
+                            match rt.block_on(client.detect(jpeg, offset)) {
+                                Ok((candidates, tile_counters)) => {
+                                    counters.ocr_attempted += tile_counters.ocr_attempted;
+                                    counters.ocr_ok += tile_counters.ocr_ok;
+                                    counters.normalize_rejected += tile_counters.normalize_rejected;
+
+                                    for candidate in candidates {
+                                        // Gabungkan hasil antar tile: simpan skor tertinggi.
+                                        merged
+                                            .entry(candidate.plate.clone())
+                                            .and_modify(|existing| {
+                                                if candidate.confidence > existing.confidence {
+                                                    *existing = candidate.clone();
+                                                }
+                                            })
+                                            .or_insert(candidate);
+                                    }
+                                }
+                                Err(e) => tracing::debug!("[FASTALPR] tile gagal: {}", e),
+                            }
+                        }
+
+                        Ok((merged.into_values().collect(), counters))
                     }
                 }
             };
