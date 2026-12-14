@@ -62,6 +62,15 @@ function zoomStyle(roi: string): React.CSSProperties | null {
   };
 }
 
+/** "3.1" — faktor pembesaran untuk label. */
+function zoomFactor(roi: string): string {
+  const parts = roi.split(',').map((v) => Number(v.trim()));
+  if (parts.length !== 4 || parts.some((v) => Number.isNaN(v))) return '1';
+  const w = Math.max(1, parts[2] - parts[0]);
+  const h = Math.max(1, parts[3] - parts[1]);
+  return (100 / Math.max(w, h)).toFixed(1);
+}
+
 function DisplayTile({
   camera,
   plates,
@@ -98,17 +107,29 @@ function DisplayTile({
         </span>
       </div>
 
-      <div className="relative aspect-video w-full overflow-hidden rounded-lg border-2 border-slate-800 bg-black">
-        <img
-          ref={imgRef}
-          className={`object-contain ${zoom && camera.roi ? '' : 'h-full w-full'} ${
-            status === 'connected' ? 'block' : 'hidden'
-          }`}
-          style={(zoom && camera.roi ? zoomStyle(camera.roi) : null) ?? undefined}
-          alt={`Stream ${camera.name}`}
-        />
+      <div
+        className={`relative aspect-video w-full rounded-lg border-2 bg-black ${
+          zoom && camera.roi ? 'border-emerald-500/50 p-2' : 'border-slate-800 overflow-hidden'
+        }`}
+      >
+        <div
+          className={
+            zoom && camera.roi
+              ? 'relative h-full w-full overflow-hidden rounded-md border border-emerald-500/30 bg-slate-950'
+              : 'relative h-full w-full overflow-hidden'
+          }
+        >
+          <img
+            ref={imgRef}
+            className={`object-contain ${zoom && camera.roi ? '' : 'h-full w-full'} ${
+              status === 'connected' ? 'block' : 'hidden'
+            }`}
+            style={(zoom && camera.roi ? zoomStyle(camera.roi) : null) ?? undefined}
+            alt={`Stream ${camera.name}`}
+          />
+        </div>
         {status !== 'connected' && (
-          <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-slate-500">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-slate-500">
             <CameraOff size={18} /> tidak ada sinyal
           </div>
         )}
@@ -117,8 +138,8 @@ function DisplayTile({
           <RoiOverlay roi={camera.roi} />
         )}
         {zoom && camera.roi && status === 'connected' && (
-          <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-            zoom ROI {camera.roi}
+          <span className="pointer-events-none absolute bottom-2.5 right-2.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+            zoom ×{zoomFactor(camera.roi)} · ROI {camera.roi}
           </span>
         )}
       </div>
