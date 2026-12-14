@@ -28,14 +28,50 @@ function useNow(intervalMs = 1000) {
   return now;
 }
 
+/**
+ * Style untuk "zoom digital" ke area ROI.
+ *
+ * Gambar diperbesar seragam (lebar = k x kontainer, tinggi auto mengikuti rasio
+ * 16:9 sehingga skalanya seragam), lalu digeser dengan `transform` yang persennya
+ * relatif terhadap ukuran elemen itu sendiri — bukan kontainer — supaya offset
+ * horizontal & vertikal punya basis yang sama.
+ *
+ * Ini hanya pembesaran visual: detail piksel tidak bertambah.
+ */
+function zoomStyle(roi: string): React.CSSProperties | null {
+  const parts = roi.split(',').map((v) => Number(v.trim()));
+  if (parts.length !== 4 || parts.some((v) => Number.isNaN(v))) return null;
+
+  const [x1, y1, x2, y2] = parts;
+  const w = Math.max(1, x2 - x1);
+  const h = Math.max(1, y2 - y1);
+  const k = 100 / Math.max(w, h); // faktor skala (1 = tanpa zoom)
+  const cx = (x1 + w / 2) / 100; // pusat ROI (fraksi 0-1)
+  const cy = (y1 + h / 2) / 100;
+
+  return {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: `${k * 100}%`,
+    height: 'auto',
+    // Tailwind preflight memberi `img { max-width: 100% }` -> harus dilepas saat zoom
+    maxWidth: 'none',
+    maxHeight: 'none',
+    transform: `translate(${100 * (0.5 / k - cx)}%, ${100 * (0.5 / k - cy)}%)`,
+  };
+}
+
 function DisplayTile({
   camera,
   plates,
   showRoi,
+  zoom,
 }: {
   camera: Camera;
   plates: PlateReadEx[];
   showRoi: boolean;
+  zoom: boolean;
 }) {
   const { imgRef, status } = useMjpegStream({
     queryParams: { camera_id: camera.id },
@@ -65,7 +101,10 @@ function DisplayTile({
       <div className="relative aspect-video w-full overflow-hidden rounded-lg border-2 border-slate-800 bg-black">
         <img
           ref={imgRef}
-          className={`h-full w-full object-contain ${status === 'connected' ? 'block' : 'hidden'}`}
+          className={`object-contain ${zoom && camera.roi ? '' : 'h-full w-full'} ${
+            status === 'connected' ? 'block' : 'hidden'
+          }`}
+          style={(zoom && camera.roi ? zoomStyle(camera.roi) : null) ?? undefined}
           alt={`Stream ${camera.name}`}
         />
         {status !== 'connected' && (
@@ -74,7 +113,14 @@ function DisplayTile({
           </div>
         )}
         {/* ROI opsional: aktifkan dengan /display?roi=1 (default disembunyikan) */}
-        {showRoi && status === 'connected' && camera.roi && <RoiOverlay roi={camera.roi} />}
+        {showRoi && !zoom && status === 'connected' && camera.roi && (
+          <RoiOverlay roi={camera.roi} />
+        )}
+        {zoom && camera.roi && status === 'connected' && (
+          <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+            zoom ROI {camera.roi}
+          </span>
+        )}
       </div>
 
       <div className="space-y-1.5">
@@ -123,6 +169,7 @@ export default function Display() {
     localStorage.getItem('display_key'),
   );
   const showRoi = new URLSearchParams(window.location.search).get('roi') === '1';
+  const zoom = new URLSearchParams(window.location.search).get('zoom') === '1';
 
   // Kios bisa dibuka dengan display key (read-only, tanpa akun):
   //   /display?key=xxxx   atau   /display?token=<JWT>
@@ -222,6 +269,7 @@ export default function Display() {
               camera={camera}
               plates={byCamera.get(camera.id) ?? []}
               showRoi={showRoi}
+              zoom={zoom}
             />
           ))}
         </div>
