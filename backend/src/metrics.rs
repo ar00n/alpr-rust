@@ -82,6 +82,8 @@ pub struct CameraMetrics {
     pub frames_processed: AtomicU64,
     // plate level (funnel)
     pub candidates: AtomicU64,
+    /// Kandidat yang lolos normalisasi format plat RI.
+    pub normalized_ok: AtomicU64,
     pub ocr_attempted: AtomicU64,
     pub ocr_ok: AtomicU64,
     pub ocr_conf_rejected: AtomicU64,
@@ -156,9 +158,13 @@ pub fn on_processed(camera_id: i64, queue_latency_ms: u64, processing_latency_ms
     bump(&INFERENCES);
 }
 
-pub fn on_candidates(camera_id: i64, count: u64, stats: &EngineCounters) {
+pub fn on_candidates(camera_id: i64, accepted: u64, stats: &EngineCounters) {
     let metrics = camera(camera_id);
-    metrics.candidates.fetch_add(count, Ordering::Relaxed);
+    // Kandidat plat = kotak yang masuk ke OCR (bukan hasil akhir).
+    metrics
+        .candidates
+        .fetch_add(stats.ocr_attempted, Ordering::Relaxed);
+    metrics.normalized_ok.fetch_add(accepted, Ordering::Relaxed);
     metrics
         .ocr_attempted
         .fetch_add(stats.ocr_attempted, Ordering::Relaxed);
@@ -369,6 +375,7 @@ pub fn camera_json(id: i64, metrics: &CameraMetrics) -> Value {
         "frames_dropped": dropped,
         "drop_pct": round2(if frames_in == 0 { 0.0 } else { dropped as f64 * 100.0 / frames_in as f64 }),
         "candidates": metrics.candidates.load(Ordering::Relaxed),
+        "normalized_ok": metrics.normalized_ok.load(Ordering::Relaxed),
         "ocr_attempted": metrics.ocr_attempted.load(Ordering::Relaxed),
         "ocr_ok": metrics.ocr_ok.load(Ordering::Relaxed),
         "ocr_conf_rejected": metrics.ocr_conf_rejected.load(Ordering::Relaxed),
@@ -419,6 +426,7 @@ pub fn funnel_json() -> Value {
         "frames_processed": sum(|m| m.frames_processed.load(Ordering::Relaxed)),
         // plate level
         "plate_candidates": sum(|m| m.candidates.load(Ordering::Relaxed)),
+        "normalized_ok": sum(|m| m.normalized_ok.load(Ordering::Relaxed)),
         "ocr_attempted": sum(|m| m.ocr_attempted.load(Ordering::Relaxed)),
         "ocr_successful": sum(|m| m.ocr_ok.load(Ordering::Relaxed)),
         "ocr_confidence_rejected": sum(|m| m.ocr_conf_rejected.load(Ordering::Relaxed)),

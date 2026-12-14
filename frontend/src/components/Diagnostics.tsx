@@ -131,6 +131,7 @@ const FUNNEL_ROWS: { key: string; label: string; level: 'frame' | 'plate' }[] = 
   { key: 'ocr_successful', label: 'OCR berhasil', level: 'plate' },
   { key: 'ocr_confidence_rejected', label: 'Ditolak (confidence)', level: 'plate' },
   { key: 'normalization_rejected', label: 'Ditolak (format plat)', level: 'plate' },
+  { key: 'normalized_ok', label: 'Lolos normalisasi (plat valid)', level: 'plate' },
   { key: 'voting_pending', label: 'Menunggu voting', level: 'plate' },
   { key: 'voting_confirmed', label: 'Voting terkonfirmasi', level: 'plate' },
   { key: 'duplicate_suppressed', label: 'Duplikat ditekan', level: 'plate' },

@@ -130,19 +130,35 @@ pub fn normalize_plate(raw: &str) -> Option<String> {
         return None;
     }
 
-    Some(
-        chars
-            .iter()
-            .enumerate()
-            .map(|(i, &c)| {
-                if i < prefix || i >= prefix + digits {
-                    to_letter(c)
-                } else {
-                    to_digit(c)
-                }
-            })
-            .collect(),
-    )
+    let output: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            if i < prefix || i >= prefix + digits {
+                to_letter(c)
+            } else {
+                to_digit(c)
+            }
+        })
+        .collect();
+
+    // Validasi akhir: hasil HARUS benar-benar berbentuk plat RI. Tanpa ini teks
+    // seperti "Trucks" (tanpa angka) lolos karena "1 koreksi" dianggap cukup
+    // padahal to_digit('U') tidak mengubah apa pun.
+    let valid = output.chars().enumerate().all(|(i, c)| {
+        let kind = if i < prefix || i >= prefix + digits {
+            Kind::Letter
+        } else {
+            Kind::Digit
+        };
+        fits(c, kind)
+    });
+
+    if valid {
+        Some(output)
+    } else {
+        None
+    }
 }
 
 /// LUT 256 entri untuk crop plat: invert plat gelap (teks putih di bg hitam)
@@ -249,6 +265,11 @@ mod tests {
         assert!(norm("TRUCKSCALE").is_none()); // >9 karakter
         assert!(norm("1234567890123").is_none());
         assert!(norm("SELAMAT DATANG").is_none());
+        // Teks OSD kamera ("TruckScale 3 IN") sempat terbaca "Trucks" dan lolos
+        // normalisasi tanpa angka -> harus ditolak.
+        assert!(norm("Trucks").is_none());
+        assert!(norm("TruckScale").is_none());
+        assert!(norm("TRUCKS").is_none());
     }
 
     #[test]
