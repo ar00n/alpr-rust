@@ -226,21 +226,24 @@ export default function CustomActions() {
       {/* Panduan integrasi */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle
+            className="flex items-center gap-2 text-base cursor-pointer select-none"
+            onClick={() => setShowHelp(!showHelp)}
+          >
             <BookOpen className="w-4 h-4 text-primary" />
             Panduan Webhook (Telegram / WhatsApp)
-            <button
-              type="button"
-              className="ml-auto text-xs text-muted-foreground underline"
-              onClick={() => setShowHelp(!showHelp)}
-            >
-              {showHelp ? 'Sembunyikan' : 'Tampilkan'}
-            </button>
+            <ChevronDown
+              className={`ml-auto w-4 h-4 text-muted-foreground transition-transform ${
+                showHelp ? 'rotate-180' : ''
+              }`}
+            />
           </CardTitle>
-          <CardDescription>
-            Contoh siap pakai untuk mengirim notifikasi plat ke Telegram bot atau gateway
-            WhatsApp (GOWA).
-          </CardDescription>
+          {!showHelp && (
+            <CardDescription>
+              Contoh siap pakai untuk mengirim notifikasi plat ke Telegram bot atau gateway
+              WhatsApp (GOWA).
+            </CardDescription>
+          )}
         </CardHeader>
         {showHelp && (
           <CardContent className="space-y-4 text-sm">
