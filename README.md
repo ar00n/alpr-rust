@@ -46,8 +46,10 @@ manusia → dataset latih.
   atau “Selesai” untuk menutup)**; bentuk digambar merah di frame.
   Format manual: kotak `kiri,atas,kanan,bawah` persen dipisah `;`
   (mis. `10,5,35,30;40,4,60,18`); poligon `x,y;x,y;x,y` dipisah `|`.
-  Bentuk boleh berada di dalam atau di luar ROI; Live View menampilkan kotak/poligon
-  merah bertanda “abaikan”. Perubahan berlaku setelah stream kamera restart (±1–2 detik).
+  Bentuk boleh berada di dalam atau di luar ROI. Di Live View dan `/display` semua
+  bentuk digambar sebagai **satu siluet merah gabungan** bertanda “abaikan” (bentuk yang
+  berpotongan tidak menampilkan garis dalam); di editor tetap per bentuk agar bisa
+  dihapus satu per satu. Perubahan berlaku setelah stream kamera restart (±1–2 detik).
 
 ### Layar kios `/display`
 - Halaman layar penuh: stream semua kamera + 3 plat terakhir per kamera

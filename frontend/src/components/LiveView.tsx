@@ -65,15 +65,19 @@ function CameraTile({
         </CardTitle>
       </CardHeader>
       <CardContent className={maximized ? 'flex min-h-0 flex-1 flex-col pb-3' : ''}>
-        <div
-          onDoubleClick={onToggleMaximize}
-          className={`relative w-full bg-slate-900 rounded-lg overflow-hidden flex items-center justify-center border-4 border-slate-800 ${
-            maximized ? 'h-full min-h-0 flex-1' : 'aspect-video'
-          } ${onToggleMaximize ? 'cursor-zoom-in' : ''}`}
-        >
+        <div className={maximized ? 'flex min-h-0 flex-1 items-center justify-center' : ''}>
+          {/* Wadah selalu 16:9 (termasuk saat maximize) supaya overlay % ROI / area
+              dikecualikan tepat menempel di atas gambar, tanpa letterbox. */}
+          <div
+            onDoubleClick={onToggleMaximize}
+            style={maximized ? { width: 'min(100%, calc((100vh - 7.5rem) * 16 / 9))' } : undefined}
+            className={`relative w-full aspect-video bg-slate-900 rounded-lg overflow-hidden flex items-center justify-center border-4 border-slate-800 ${
+              onToggleMaximize ? 'cursor-zoom-in' : ''
+            }`}
+          >
           <img
             ref={imgRef}
-            className={`w-full h-full ${maximized ? 'object-contain' : 'object-cover'} ${
+            className={`w-full h-full object-cover ${
               status !== 'connected' ? 'hidden' : 'block'
             }`}
             alt={`Live stream ${camera.name}`}
@@ -104,7 +108,7 @@ function CameraTile({
             </div>
           )}
 
-          {status === 'connected' && camera.roi && (
+          {status === 'connected' && (camera.roi || camera.exclude_zones || camera.exclude_polygons) && (
             <RoiOverlay
               roi={camera.roi}
               excludeZones={camera.exclude_zones}
@@ -123,6 +127,7 @@ function CameraTile({
               </span>
             </div>
           )}
+          </div>
         </div>
       </CardContent>
     </Card>
