@@ -11,6 +11,7 @@ import './App.css'
 import App from './App.tsx'
 import Display from './components/Display.tsx'
 import { Toaster } from '@/components/ui/sonner.tsx'
+import { ThemeProvider } from 'next-themes'
 import { useAuthStore } from './store/useAuthStore.ts';
 
 export const getErrorMessage = (error: any, fallbackMessage?: string): string => {
@@ -66,8 +67,10 @@ const isDisplay = window.location.pathname.replace(/\/+$/, '') === '/display'
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      {isDisplay ? <Display /> : <App />}
-      <Toaster />
+      <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+        {isDisplay ? <Display /> : <App />}
+        <Toaster />
+      </ThemeProvider>
     </QueryClientProvider>
   </StrictMode>,
 )

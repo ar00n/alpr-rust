@@ -80,6 +80,12 @@ Action yang sudah tersimpan bisa diubah lewat tombol **Edit** (PUT `/api/custom-
 kredensial (token/password/API key) tidak pernah ditampilkan — biarkan kosong untuk
 mempertahankan yang lama.
 
+### Mode gelap
+
+Tombol **Gelap / Terang** di header dashboard (di sebelah Logout) mengganti tema terang/gelap.
+Pilihan disimpan di browser (localStorage), jadi tiap operator bisa berbeda; default tetap terang.
+Layar kios `/display` mengikuti pilihan browser yang sama.
+
 ### Branding (judul, subjudul, logo)
 
 Admin dapat mengubah **Settings → Tampilan / Branding**: judul (maks 60), subjudul (maks 90),

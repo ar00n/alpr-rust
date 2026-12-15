@@ -1,7 +1,8 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
-import { Activity, History as HistoryIcon, Settings as SettingsIcon, Car, LogOut, Zap, Gauge } from 'lucide-react';
+import { Activity, History as HistoryIcon, Settings as SettingsIcon, Car, LogOut, Zap, Gauge, Moon, Sun } from 'lucide-react';
+import { useTheme } from 'next-themes';
 import { useQueryClient } from '@tanstack/react-query';
 
 import {
@@ -43,6 +44,8 @@ export default function App() {
     document.title = branding.title;
   }, [branding.title]);
   const queryClient = useQueryClient();
+  const { resolvedTheme, setTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const [status, setStatus] = useState<'Connected' | 'Disconnected' | 'Error' | 'Reconnecting'>('Disconnected');
 
   const [page, setPage] = useState(1);
@@ -205,6 +208,17 @@ export default function App() {
               {status === 'Connected' ? 'Live' : status}
             </Badge>
           </div>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-foreground gap-1.5 text-xs sm:text-sm shrink-0"
+            title={isDark ? 'Mode terang' : 'Mode gelap'}
+            onClick={() => setTheme(isDark ? 'light' : 'dark')}
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            <span className="hidden sm:inline">{isDark ? 'Terang' : 'Gelap'}</span>
+          </Button>
 
           {/* Logout Confirmation Dialog */}
           <AlertDialog>
