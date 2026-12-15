@@ -223,3 +223,103 @@ pub async fn delete_custom_action(
         serde_json::json!({ "success": true, "message": "Action deleted" }),
     ))
 }
+
+#[utoipa::path(
+    put,
+    path = "/api/custom-actions/{id}",
+    params(("id" = i64, Path, description = "Custom Action ID")),
+    request_body = CreateCustomAction,
+    responses(
+        (status = 200, description = "Action diperbarui", body = CustomActionResponse),
+        (status = 400, description = "Input tidak valid", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden", body = AppErrorResponse),
+        (status = 404, description = "Action tidak ditemukan", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Custom Actions"
+)]
+/// Perbarui action yang sudah ada. `auth_data` kosong = kredensial lama dipertahankan.
+pub async fn update_custom_action(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(payload): Json<CreateCustomAction>,
+) -> Result<Json<CustomActionResponse>, AppError> {
+    let url = Url::parse(&payload.url).map_err(|_| AppError::bad_request("Invalid URL format"))?;
+
+    if !crate::actions::allow_private_webhooks() {
+        if let Some(host_str) = url.host_str() {
+            if let Ok(ip) = host_str.parse::<IpAddr>() {
+                if !is_ip_allowed(ip) {
+                    return Err(AppError::forbidden(
+                        "URL points to a restricted IP address. Untuk gateway di jaringan lokal, set WEBHOOK_ALLOW_PRIVATE=true di .env lalu restart backend.",
+                    ));
+                }
+            }
+        }
+    }
+
+    Method::from_bytes(payload.method.to_uppercase().as_bytes())
+        .map_err(|_| AppError::bad_request("Invalid HTTP method"))?;
+
+    let kind = payload
+        .kind
+        .as_deref()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| "gate".to_string());
+    if kind != "gate" && kind != "webhook" {
+        return Err(AppError::bad_request("kind harus 'gate' atau 'webhook'"));
+    }
+
+    // Kredensial: kalau tidak dikirim, pakai yang tersimpan.
+    let new_auth = match payload.auth_data.as_ref() {
+        Some(v) if !v.is_null() => Some(encrypt_data(&v.to_string(), &state.encryption_key)?),
+        _ => None,
+    };
+
+    let headers_str = payload.headers.as_ref().map(|v| v.to_string());
+    let delay = payload.delay_seconds.unwrap_or(0);
+
+    let updated = sqlx::query_as::<_, (
+        i64, String, String, String, String, Option<String>,
+    )>(
+        r#"
+        UPDATE custom_actions
+        SET name = ?, method = ?, url = ?, auth_type = ?,
+            auth_data = COALESCE(?, auth_data),
+            headers = ?, body_template = ?, delay_seconds = ?, kind = ?
+        WHERE id = ?
+        RETURNING id, name, method, url, auth_type, headers
+        "#,
+    )
+    .bind(&payload.name)
+    .bind(&payload.method)
+    .bind(&payload.url)
+    .bind(&payload.auth_type)
+    .bind(&new_auth)
+    .bind(&headers_str)
+    .bind(&payload.body_template)
+    .bind(delay)
+    .bind(&kind)
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?
+    .ok_or_else(|| AppError::not_found("Custom action tidak ditemukan"))?;
+
+    let (id, name, method, url, auth_type, headers) = updated;
+
+    Ok(Json(CustomActionResponse {
+        id,
+        name,
+        method,
+        url,
+        auth_type,
+        headers: headers.and_then(|h| serde_json::from_str(&h).ok()),
+        body_template: payload.body_template,
+        delay_seconds: Some(delay),
+        kind,
+    }))
+}

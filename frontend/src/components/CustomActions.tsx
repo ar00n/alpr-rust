@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { useQueryClient } from '@tanstack/react-query';
 import { 
-  Zap, Trash2, AlertCircle, CheckCircle2, Play, Plus, Loader2,
+  Zap, Trash2, Pencil, AlertCircle, CheckCircle2, Play, Plus, Loader2,
   Clock, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -31,6 +32,7 @@ export default function CustomActions() {
   const [method, setMethod] = useState('POST');
   const [delaySeconds, setDelaySeconds] = useState<number | ''>(''); // <-- Delay state
   const [kind, setKind] = useState<'webhook' | 'gate'>('webhook');
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [authType, setAuthType] = useState('NONE');
   const [authToken, setAuthToken] = useState('');
   const [authUsername, setAuthUsername] = useState('');
@@ -115,11 +117,24 @@ export default function CustomActions() {
       if (!url || !name) throw new Error("Name and URL are required");
       const payload = buildPayload();
 
-      await addActionMutation.mutateAsync({ data: payload });
-      
+      if (editingId === null) {
+        await addActionMutation.mutateAsync({ data: payload });
+      } else {
+        // auth_data null/kosong -> backend mempertahankan kredensial lama
+        const editPayload = {
+          ...payload,
+          auth_data:
+            payload.auth_data && Object.keys(payload.auth_data).length > 0
+              ? payload.auth_data
+              : null,
+        };
+        await AXIOS_INSTANCE.put(`/api/custom-actions/${editingId}`, editPayload);
+      }
+
       queryClient.invalidateQueries({ queryKey: getGetCustomActionsQueryKey() });
-      setSuccess("Custom action saved successfully!");
-      
+      setSuccess(editingId === null ? "Custom action saved successfully!" : "Action diperbarui.");
+      setEditingId(null);
+
       setName('');
       setUrl('');
       setDelaySeconds('');
@@ -134,6 +149,37 @@ export default function CustomActions() {
       const errorMessage = getErrorMessage(err);
       setError(errorMessage);
     }
+  };
+
+  const handleEdit = (action: {
+    id: number;
+    name: string;
+    method: string;
+    url: string;
+    auth_type: string;
+    headers?: unknown;
+    body_template?: string | null;
+    delay_seconds?: number | null;
+    kind?: string;
+  }) => {
+    setError(null);
+    setSuccess(null);
+    setTestResult(null);
+    setEditingId(action.id);
+    setName(action.name);
+    setMethod(action.method);
+    setUrl(action.url);
+    setAuthType(action.auth_type);
+    setDelaySeconds(action.delay_seconds ?? '');
+    setHeadersStr(action.headers ? JSON.stringify(action.headers, null, 2) : '{}');
+    setBodyTemplate(action.body_template ?? '');
+    setKind(action.kind === 'gate' ? 'gate' : 'webhook');
+    // Kredensial tidak pernah ditampilkan -> biarkan kosong = pakai yang lama
+    setAuthToken('');
+    setAuthUsername('');
+    setAuthPassword('');
+    setApiKeyValue('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleDelete = async (id: number) => {
@@ -391,8 +437,29 @@ export default function CustomActions() {
               </Button>
               <Button type="submit" disabled={addActionMutation.isPending}>
                 {addActionMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
-                Save Action
+                {editingId === null ? 'Save Action' : 'Save Changes'}
               </Button>
+              {editingId !== null && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditingId(null);
+                    setName('');
+                    setUrl('');
+                    setBodyTemplate('');
+                    setHeadersStr('{\n  "Content-Type": "application/json"\n}');
+                    setAuthType('NONE');
+                    setAuthToken('');
+                    setAuthUsername('');
+                    setAuthPassword('');
+                    setApiKeyValue('');
+                    setKind('webhook');
+                  }}
+                >
+                  Cancel
+                </Button>
+              )}
             </div>
           </form>
         </CardContent>
@@ -459,12 +526,21 @@ export default function CustomActions() {
                         {expandedId === action.id ? <ChevronUp className="w-4 h-4 sm:mr-1" /> : <ChevronDown className="w-4 h-4 sm:mr-1" />}
                         <span className="hidden sm:inline">{expandedId === action.id ? 'Hide' : 'Details'}</span>
                       </Button>
-                      <Button 
-                        variant="destructive" 
+                      <Button
+                        variant="outline"
                         size="sm"
+                        className="shrink-0"
+                        onClick={() => handleEdit(action)}
+                      >
+                        <Pencil className="w-4 h-4 sm:mr-1" />
+                        <span className="hidden sm:inline">Edit</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-destructive border-destructive/40 hover:bg-destructive/10 shrink-0"
                         onClick={() => handleDelete(action.id)}
                         disabled={deleteActionMutation.isPending}
-                        className="shrink-0"
                       >
                         <Trash2 className="w-4 h-4 sm:mr-1" />
                         <span className="hidden sm:inline">Delete</span>

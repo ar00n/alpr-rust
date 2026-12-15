@@ -71,6 +71,10 @@ Variabel yang bisa dipakai di **Body Template**: `${LICENCE_PLATE}`, `${CAMERA_I
 Semua disisipkan dengan aman untuk JSON (tanda kutip di nama kamera di-escape).
 Tombol **Test** memakai `${CAMERA_NAME}=TEST`, `${CAMERA_ID}=0`.
 
+Action yang sudah tersimpan bisa diubah lewat tombol **Edit** (PUT `/api/custom-actions/{id}`);
+kredensial (token/password/API key) tidak pernah ditampilkan — biarkan kosong untuk
+mempertahankan yang lama.
+
 ### Observability
 - **Tab Diagnostics** (admin): status per kamera (`healthy/degraded/offline/disabled/starting`),
   FPS konfigurasi/nyata/inferensi, drop %, latency rata-rata & P95, queue latency,

@@ -89,6 +89,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(
             handlers::add_custom_action,
             handlers::get_custom_actions,
+            handlers::update_custom_action,
             handlers::delete_custom_action
         ))
         .routes(routes!(handlers::test_custom_action))
