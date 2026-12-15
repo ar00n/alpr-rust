@@ -1,7 +1,6 @@
 use futures::stream::StreamExt;
 use gstreamer::prelude::*;
 use gstreamer_app::AppSink;
-use gstreamer_pbutils::Discoverer;
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
     Arc,
@@ -28,15 +27,68 @@ fn redact_url(url: &str) -> String {
 
 pub async fn validate_rtsp_url(url: String, timeout_secs: u64) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        gstreamer::init().map_err(|e| e.to_string())?;
+        use gstreamer as gst;
 
-        let timeout = gstreamer::ClockTime::from_seconds(timeout_secs);
-        let discoverer = Discoverer::new(timeout).map_err(|e| e.to_string())?;
+        gst::init().map_err(|e| e.to_string())?;
 
-        match discoverer.discover_uri(&url) {
-            Ok(_info) => Ok(()),
-            Err(e) => Err(format!("Failed to connect to RTSP stream: {}", e)),
+        // Paksa TCP: default rtspsrc mencoba UDP dulu dan menunggu 5 detik sebelum
+        // pindah ke TCP. Dulu timeout validasi juga 5 detik -> balapan dan sesekali
+        // gagal palsu ("Could not write to resource") walau kamera sehat.
+        let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
+        let pipeline = gst::parse::launch(&format!(
+            "rtspsrc location=\"{}\" protocols=tcp ! fakesink sync=false",
+            safe_url
+        ))
+        .map_err(|e| e.to_string())?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| "Pipeline GStreamer tidak valid".to_string())?;
+
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(format!("Failed to connect to RTSP stream: {}", e));
         }
+
+        let bus = pipeline
+            .bus()
+            .ok_or_else(|| "Bus GStreamer tidak tersedia".to_string())?;
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs.max(1));
+        let mut outcome: Result<(), String> = Err(format!(
+            "Failed to connect to RTSP stream: timeout {} detik",
+            timeout_secs
+        ));
+
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let Some(msg) = bus.timed_pop_filtered(
+                gst::ClockTime::from_nseconds(left.as_nanos() as u64),
+                &[gst::MessageType::Error, gst::MessageType::StateChanged],
+            ) else {
+                break;
+            };
+            match msg.view() {
+                gst::MessageView::Error(err) => {
+                    outcome = Err(format!(
+                        "Failed to connect to RTSP stream: {}",
+                        err.error()
+                    ));
+                    break;
+                }
+                gst::MessageView::StateChanged(sc) => {
+                    if sc.current() == gst::State::Playing {
+                        outcome = Ok(());
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let _ = pipeline.set_state(gst::State::Null);
+        outcome
     })
     .await
     .map_err(|e| format!("Task joined failed: {}", e))?
@@ -88,7 +140,7 @@ pub async fn start_rtsp_ingest(
         let current_fps = Arc::new(AtomicU32::new(fps));
 
         let pipeline_str = format!(
-            "rtspsrc location={} latency=100 ! decodebin ! videorate name=rate_limiter drop-only=true ! tee name=t \
+            "rtspsrc location={} latency=100 protocols=tcp ! decodebin ! videorate name=rate_limiter drop-only=true ! tee name=t \
              t. ! queue ! videoconvert ! video/x-raw,format=RGB ! appsink name=rust_sink drop=true max-buffers=1 \
              t. ! queue ! videoconvert ! jpegenc quality=20 ! appsink name=browser_sink drop=true max-buffers=1",
             rtsp_url

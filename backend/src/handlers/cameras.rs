@@ -183,7 +183,7 @@ pub async fn create_camera(
         }
     };
 
-    validate_rtsp_url(test_url, 5)
+    validate_rtsp_url(test_url, 8)
         .await
         .map_err(|e| AppError::bad_request(format!("Uji koneksi RTSP gagal: {e}")))?;
 
@@ -271,7 +271,7 @@ pub async fn update_camera(
         None => clean_url.clone(),
     };
 
-    validate_rtsp_url(test_url, 5)
+    validate_rtsp_url(test_url, 8)
         .await
         .map_err(|e| AppError::bad_request(format!("Uji koneksi RTSP gagal: {e}")))?;
 
