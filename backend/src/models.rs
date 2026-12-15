@@ -58,8 +58,10 @@ pub struct Camera {
     pub enabled: bool,
     /// Area analisis "x1,y1,x2,y2" persen (0-100). None = seluruh frame.
     pub roi: Option<String>,
-    /// Area yang diabaikan (dihitamkan sebelum deteksi): "x1,y1,x2,y2;..." persen.
+    /// Area yang diabaikan (kotak): "x1,y1,x2,y2;..." persen.
     pub exclude_zones: Option<String>,
+    /// Area yang diabaikan (poligon bebas): "x1,y1;x2,y2;x3,y3|..." persen.
+    pub exclude_polygons: Option<String>,
     /// Kredensial RTSP terenkripsi (JSON {"username","password"}). Tidak dikirim ke klien.
     #[serde(skip)]
     pub rtsp_auth_enc: Option<String>,
@@ -141,6 +143,109 @@ pub fn mask_excludes(rgb: &mut [u8], width: u32, height: u32, excludes: &[Roi]) 
     }
 }
 
+/// Poligon bebas dalam fraksi 0..1 (titik-titik sudut, urut mengelilingi).
+pub type Poly = Vec<(f32, f32)>;
+
+/// Parse poligon bebas: "x1,y1;x2,y2;x3,y3|x1,y1;..." persen (0-100).
+/// Poligon yang titiknya <3 atau koordinatnya tidak valid diabaikan.
+pub fn parse_polygons(spec: &str) -> Vec<Poly> {
+    spec.split('|')
+        .filter_map(|poly| {
+            let pts: Vec<(f32, f32)> = poly
+                .split(';')
+                .filter_map(|pt| {
+                    let mut it = pt.split(',');
+                    let x: f32 = it.next()?.trim().parse().ok()?;
+                    let y: f32 = it.next()?.trim().parse().ok()?;
+                    if it.next().is_some() {
+                        return None;
+                    }
+                    if !(0.0..=100.0).contains(&x) || !(0.0..=100.0).contains(&y) {
+                        return None;
+                    }
+                    Some((x / 100.0, y / 100.0))
+                })
+                .collect();
+            if pts.len() >= 3 && pts.len() <= 64 {
+                Some(pts)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Hitamkan poligon (aturan even-odd, scanline per baris) pada buffer RGB.
+pub fn mask_polygons(rgb: &mut [u8], width: u32, height: u32, polygons: &[Poly]) {
+    let w = width as f32;
+    let h = height as f32;
+    for poly in polygons {
+        if poly.len() < 3 {
+            continue;
+        }
+        let min_y = poly.iter().map(|p| p.1).fold(f32::MAX, f32::min).clamp(0.0, 1.0);
+        let max_y = poly.iter().map(|p| p.1).fold(f32::MIN, f32::max).clamp(0.0, 1.0);
+        let row_start = (min_y * h).floor() as u32;
+        let row_end = ((max_y * h).ceil() as u32).min(height);
+        for row in row_start..row_end {
+            let yc = (row as f32 + 0.5) / h;
+            let mut xs: Vec<f32> = Vec::new();
+            for i in 0..poly.len() {
+                let (x1, y1) = poly[i];
+                let (x2, y2) = poly[(i + 1) % poly.len()];
+                if (y1 <= yc && y2 > yc) || (y2 <= yc && y1 > yc) {
+                    let t = (yc - y1) / (y2 - y1);
+                    xs.push(x1 + t * (x2 - x1));
+                }
+            }
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mut k = 0;
+            while k + 1 < xs.len() {
+                let start = ((xs[k] * w).round().max(0.0) as u32).min(width);
+                let end = ((xs[k + 1] * w).round().max(0.0) as u32).min(width);
+                if end > start {
+                    let a = ((row * width + start) * 3) as usize;
+                    let b = ((row * width + end) * 3) as usize;
+                    if b <= rgb.len() {
+                        rgb[a..b].fill(0);
+                    }
+                }
+                k += 2;
+            }
+        }
+    }
+}
+
+/// Semua area yang diabaikan untuk satu kamera: kotak + poligon bebas.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Exclusions {
+    pub rects: Vec<Roi>,
+    pub polygons: Vec<Poly>,
+}
+
+impl Exclusions {
+    pub fn from_camera(camera: &Camera) -> Self {
+        Self {
+            rects: camera
+                .exclude_zones
+                .as_deref()
+                .map(Roi::parse_list)
+                .unwrap_or_default(),
+            polygons: camera
+                .exclude_polygons
+                .as_deref()
+                .map(parse_polygons)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Hitamkan semua area yang diabaikan pada buffer RGB.
+    pub fn apply(&self, rgb: &mut [u8], width: u32, height: u32) {
+        mask_excludes(rgb, width, height, &self.rects);
+        mask_polygons(rgb, width, height, &self.polygons);
+    }
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CameraResponse {
     #[serde(flatten)]
@@ -164,9 +269,12 @@ pub struct CameraPayload {
     /// "x1,y1,x2,y2" persen. Kosong/null = seluruh frame.
     #[serde(default)]
     pub roi: Option<String>,
-    /// Area yang diabaikan: "x1,y1,x2,y2;x1,y1,x2,y2" persen. Kosong/null = tidak ada.
+    /// Area yang diabaikan (kotak): "x1,y1,x2,y2;x1,y1,x2,y2" persen. Kosong/null = tidak ada.
     #[serde(default)]
     pub exclude_zones: Option<String>,
+    /// Area yang diabaikan (poligon bebas): "x1,y1;x2,y2;x3,y3|..." persen.
+    #[serde(default)]
+    pub exclude_polygons: Option<String>,
     /// Kredensial RTSP (dienkripsi sebelum disimpan). Kosong = tanpa kredensial.
     #[serde(default)]
     pub username: Option<String>,
@@ -187,7 +295,7 @@ pub struct CameraConfig {
     pub rtsp_url: String,
     pub fps: u32,
     pub roi: Option<Roi>,
-    pub excludes: Vec<Roi>,
+    pub excludes: Exclusions,
 }
 
 fn default_true() -> bool {
@@ -364,7 +472,41 @@ pub struct TestActionResponse {
 
 #[cfg(test)]
 mod roi_tests {
-    use super::{mask_excludes, Roi};
+    use super::{mask_excludes, mask_polygons, parse_polygons, Exclusions, Roi};
+
+    #[test]
+    fn parse_polygons_skips_invalid() {
+        let polys = parse_polygons("10,10;50,10;50,50|1,1;2,2|a,b;c,d;e,f");
+        assert_eq!(polys.len(), 1);
+        assert_eq!(polys[0].len(), 3);
+        assert!(parse_polygons("").is_empty());
+    }
+
+    #[test]
+    fn mask_polygon_fills_triangle_inside_only() {
+        // 4x4 piksel; segitiga menutupi separuh atas: (0,0)-(100,0)-(0,100)
+        let mut rgb = vec![200u8; 4 * 4 * 3];
+        let poly = parse_polygons("0,0;100,0;0,100");
+        mask_polygons(&mut rgb, 4, 4, &poly);
+        let px = |x: u32, y: u32| {
+            let i = ((y * 4 + x) * 3) as usize;
+            rgb[i]
+        };
+        assert_eq!(px(0, 0), 0); // sudut siku-siku -> kena
+        assert_eq!(px(1, 1), 0); // pusat (0.375;0.375): 0.75 < 1 -> di dalam
+        assert_eq!(px(3, 0), 0); // tepi atas -> kena
+        assert_eq!(px(2, 2), 200); // pusat (0.625;0.625): 1.25 > 1 -> di luar
+        assert_eq!(px(3, 3), 200); // sudut kanan bawah -> di luar
+        // Exclusions.apply menjalankan kotak + poligon sekaligus
+        let ex = Exclusions {
+            rects: vec![Roi::parse("75,75,100,100").unwrap()],
+            polygons: poly,
+        };
+        let mut rgb = vec![200u8; 4 * 4 * 3];
+        ex.apply(&mut rgb, 4, 4);
+        let i = ((3 * 4 + 3) * 3) as usize;
+        assert_eq!(&rgb[i..i + 3], &[0, 0, 0]);
+    }
 
     #[test]
     fn parse_exclude_list() {

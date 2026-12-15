@@ -39,12 +39,15 @@ manusia → dataset latih.
 - **ROI / zoom digital** per kamera: hanya area yang dipilih yang dianalisis (plat dapat
   1.7–2.5× piksel lebih banyak di input 640, gangguan di luar area dibuang).
   Dipilih dengan drag langsung di frame kamera (Settings → Kamera → Edit).
-- **Area dikecualikan (exclude zones)**: beberapa kotak per kamera yang **dihitamkan
-  sebelum deteksi** — jendela, rangka atap, spanduk, atau bagian yang memicu deteksi
-  palsu. Drag di frame (Settings → Kamera → Edit, kotak merah) atau tulis manual
-  `kiri,atas,kanan,bawah` persen dipisah `;` (mis. `10,5,35,30;40,4,60,18`).
-  Kotak boleh berada di dalam atau di luar ROI; Live View menampilkan kotak merah
-  bertanda “abaikan”. Perubahan berlaku setelah stream kamera restart (±1–2 detik).
+- **Area dikecualikan (exclude zones)**: beberapa **kotak** atau **poligon bebas**
+  per kamera yang **dihitamkan sebelum deteksi** — jendela, rangka atap, spanduk, atau
+  bagian yang memicu deteksi palsu. Di Settings → Kamera → Edit: pilih mode
+  **Kotak (drag)** atau **Poligon bebas (klik titik sudut, min 3, klik titik pertama
+  atau “Selesai” untuk menutup)**; bentuk digambar merah di frame.
+  Format manual: kotak `kiri,atas,kanan,bawah` persen dipisah `;`
+  (mis. `10,5,35,30;40,4,60,18`); poligon `x,y;x,y;x,y` dipisah `|`.
+  Bentuk boleh berada di dalam atau di luar ROI; Live View menampilkan kotak/poligon
+  merah bertanda “abaikan”. Perubahan berlaku setelah stream kamera restart (±1–2 detik).
 
 ### Layar kios `/display`
 - Halaman layar penuh: stream semua kamera + 3 plat terakhir per kamera

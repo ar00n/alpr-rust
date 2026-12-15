@@ -75,8 +75,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (plate_tx, _) = broadcast::channel::<PlateRead>(100);
     // Antrean frame gabungan semua kamera untuk worker inferensi tunggal.
-    let (frame_tx, frame_rx) =
-        mpsc::channel::<(i64, Option<crate::models::Roi>, Vec<crate::models::Roi>, VideoFrame)>(8);
+    let (frame_tx, frame_rx) = mpsc::channel::<(
+        i64,
+        Option<crate::models::Roi>,
+        crate::models::Exclusions,
+        VideoFrame,
+    )>(8);
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
 
     let trim_snapshots_mb: Option<u64> =
@@ -133,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     let db_cameras = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
     )
     .fetch_all(&db)
     .await?;

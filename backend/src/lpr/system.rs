@@ -13,7 +13,7 @@ pub fn start_lpr_system(
     mut frame_rx: mpsc::Receiver<(
         i64,
         Option<crate::models::Roi>,
-        Vec<crate::models::Roi>,
+        crate::models::Exclusions,
         VideoFrame,
     )>,
     plate_tx: broadcast::Sender<PlateRead>,
@@ -121,7 +121,7 @@ pub fn start_lpr_system(
             // sebelum deteksi — kedua engine melihat gambar yang sama.
             let mut rgb = map.as_slice().to_vec();
             drop(map);
-            crate::models::mask_excludes(&mut rgb, frame.width, frame.height, &excludes);
+            excludes.apply(&mut rgb, frame.width, frame.height);
 
             let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> =
                 match &mut engine {

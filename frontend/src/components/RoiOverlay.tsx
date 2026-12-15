@@ -8,13 +8,31 @@ function parseZone(zone: string): [number, number, number, number] | null {
   return [parts[0], parts[1], parts[2], parts[3]];
 }
 
+function parsePoly(spec: string): [number, number][] {
+  const pts: [number, number][] = [];
+  for (const pt of spec.split(';')) {
+    const [x, y] = pt.split(',').map((v) => Number(v.trim()));
+    if (Number.isNaN(x) || Number.isNaN(y)) continue;
+    pts.push([x, y]);
+  }
+  return pts;
+}
+
 export default function RoiOverlay({
   roi,
   excludeZones,
+  excludePolygons,
 }: {
   roi?: string | null;
   excludeZones?: string | null;
+  excludePolygons?: string | null;
 }) {
+  const polygons = (excludePolygons ?? '')
+    .split('|')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map(parsePoly)
+    .filter((p) => p.length >= 3);
   const zones = (excludeZones ?? '')
     .split(';')
     .map((z) => z.trim())
@@ -46,6 +64,27 @@ export default function RoiOverlay({
           </span>
         </div>
       ))}
+      {polygons.length > 0 && (
+        <svg
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+        >
+          <title>Area dikecualikan (poligon): diabaikan detektor.</title>
+          {polygons.map((pts, i) => (
+            <polygon
+              key={`poly-${i}`}
+              points={pts.map(([x, y]) => `${x},${y}`).join(' ')}
+              fill="rgba(239,68,68,0.16)"
+              stroke="rgb(248,113,113)"
+              strokeOpacity={0.7}
+              strokeWidth={2}
+              vectorEffect="non-scaling-stroke"
+              strokeDasharray="6 4"
+            />
+          ))}
+        </svg>
+      )}
       {roi ? <RoiBox roi={roi} /> : null}
     </>
   );

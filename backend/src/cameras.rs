@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 
-use crate::models::{Camera, CameraConfig, Roi, VideoFrame};
+use crate::models::{Camera, CameraConfig, Exclusions, Roi, VideoFrame};
 use crate::rtsp::start_rtsp_ingest;
 
 fn now_secs() -> u64 {
@@ -27,12 +27,8 @@ fn roi_of(camera: &Camera) -> Option<Roi> {
     camera.roi.as_deref().and_then(Roi::parse)
 }
 
-fn excludes_of(camera: &Camera) -> Vec<Roi> {
-    camera
-        .exclude_zones
-        .as_deref()
-        .map(Roi::parse_list)
-        .unwrap_or_default()
+fn excludes_of(camera: &Camera) -> Exclusions {
+    Exclusions::from_camera(camera)
 }
 
 pub struct CameraHandle {
@@ -64,7 +60,7 @@ struct BackoffState {
 
 pub struct CameraSupervisor {
     handles: RwLock<HashMap<i64, CameraHandle>>,
-    frame_tx: mpsc::Sender<(i64, Option<Roi>, Vec<Roi>, VideoFrame)>,
+    frame_tx: mpsc::Sender<(i64, Option<Roi>, Exclusions, VideoFrame)>,
     shutdown_tx: broadcast::Sender<()>,
     /// Untuk mendekripsi kredensial RTSP milik kamera.
     encryption_key: Vec<u8>,
@@ -73,7 +69,7 @@ pub struct CameraSupervisor {
 
 impl CameraSupervisor {
     pub fn new(
-        frame_tx: mpsc::Sender<(i64, Option<Roi>, Vec<Roi>, VideoFrame)>,
+        frame_tx: mpsc::Sender<(i64, Option<Roi>, Exclusions, VideoFrame)>,
         shutdown_tx: broadcast::Sender<()>,
         encryption_key: Vec<u8>,
     ) -> Self {

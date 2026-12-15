@@ -19,6 +19,7 @@ const emptyForm = {
   enabled: true,
   roi: '',
   exclude_zones: '',
+  exclude_polygons: '',
   display_zoom: false,
 };
 
@@ -73,6 +74,7 @@ export default function CamerasSettings() {
       enabled: camera.enabled,
       roi: camera.roi ?? '',
       exclude_zones: camera.exclude_zones ?? '',
+      exclude_polygons: camera.exclude_polygons ?? '',
       display_zoom: Boolean(camera.display_zoom),
     });
     setError(null);
@@ -270,8 +272,10 @@ export default function CamerasSettings() {
             {editingId !== null && (
               <ExcludeZonesPicker
                 cameraId={editingId}
-                value={form.exclude_zones}
-                onChange={(exclude_zones) => setForm({ ...form, exclude_zones })}
+                rects={form.exclude_zones}
+                polygons={form.exclude_polygons}
+                onChangeRects={(exclude_zones) => setForm({ ...form, exclude_zones })}
+                onChangePolygons={(exclude_polygons) => setForm({ ...form, exclude_polygons })}
               />
             )}
             <Input
@@ -281,15 +285,23 @@ export default function CamerasSettings() {
               autoComplete="off"
               onChange={(e) => setForm({ ...form, exclude_zones: e.target.value })}
             />
+            <Input
+              id="camExcludePoly"
+              value={form.exclude_polygons}
+              placeholder="poligon bebas (opsional) · format: x,y;x,y;x,y antar titik, poligon dipisah |"
+              autoComplete="off"
+              onChange={(e) => setForm({ ...form, exclude_polygons: e.target.value })}
+            />
             <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
               <li>
-                Bagian di dalam kotak merah <b>dihitamkan sebelum deteksi</b> — jendela, rangka
-                atap, spanduk, atau bayangan yang sering memicu deteksi palsu.
+                <b>Kotak</b> (drag) atau <b>poligon bebas</b> (klik titik sudut satu per satu,
+                minimal 3 titik) — bagian di dalamnya <b>dihitamkan sebelum deteksi</b>: jendela,
+                rangka atap, spanduk, atau bayangan yang sering memicu deteksi palsu.
               </li>
               <li>
-                Bisa banyak kotak (pisahkan dengan <code>;</code>), dan kotak boleh berada di luar
-                ROI. Kalau ROI juga diisi, ROI tetap yang menentukan area yang dianalisis; area
-                dikecualikan mengurangi bagian di dalamnya.
+                Boleh banyak bentuk dan boleh berada di luar ROI. Kalau ROI juga diisi, ROI tetap
+                yang menentukan area yang dianalisis; area dikecualikan mengurangi bagian di
+                dalamnya.
               </li>
               <li>Disarankan menyisakan ruang 1–2% di tepi plat agar plat tidak ikut terpotong.</li>
             </ul>

@@ -11,8 +11,10 @@ export interface Camera {
   running: boolean;
   /** "x1,y1,x2,y2" persen (0-100). null = seluruh frame. */
   roi?: string | null;
-  /** Area yang diabaikan: "x1,y1,x2,y2;..." persen. null = tidak ada. */
+  /** Area yang diabaikan (kotak): "x1,y1,x2,y2;..." persen. null = tidak ada. */
   exclude_zones?: string | null;
+  /** Area yang diabaikan (poligon bebas): "x,y;x,y;x,y|..." persen. null = tidak ada. */
+  exclude_polygons?: string | null;
   /** Umur frame terakhir (detik). null kalau kamera tidak berjalan. */
   last_frame_age_secs?: number | null;
   /** Tampilkan zoom area ROI kamera ini di layar kios. */
@@ -26,6 +28,7 @@ export interface CameraPayload {
   enabled: boolean;
   roi?: string | null;
   exclude_zones?: string | null;
+  exclude_polygons?: string | null;
   display_zoom?: boolean;
 }
 

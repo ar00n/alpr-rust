@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::models::{CameraConfig, Roi, VideoFrame};
+use crate::models::{CameraConfig, Exclusions, Roi, VideoFrame};
 
 /// Sembunyikan user:password pada URL sebelum masuk log.
 fn redact_url(url: &str) -> String {
@@ -64,7 +64,7 @@ fn reconnect_delay(attempt: u32) -> Duration {
 pub async fn start_rtsp_ingest(
     camera_id: i64,
     jpeg_tx: broadcast::Sender<Option<axum::body::Bytes>>,
-    frame_tx: mpsc::Sender<(i64, Option<Roi>, Vec<Roi>, VideoFrame)>,
+    frame_tx: mpsc::Sender<(i64, Option<Roi>, Exclusions, VideoFrame)>,
     mut config_rx: watch::Receiver<CameraConfig>,
     mut shutdown_rx: broadcast::Receiver<()>,
     last_frame: Arc<AtomicU64>,

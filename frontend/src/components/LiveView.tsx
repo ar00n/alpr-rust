@@ -105,7 +105,11 @@ function CameraTile({
           )}
 
           {status === 'connected' && camera.roi && (
-            <RoiOverlay roi={camera.roi} excludeZones={camera.exclude_zones} />
+            <RoiOverlay
+              roi={camera.roi}
+              excludeZones={camera.exclude_zones}
+              excludePolygons={camera.exclude_polygons}
+            />
           )}
 
           {status === 'connected' && (
