@@ -321,12 +321,38 @@ export default function CustomActions() {
                   className="flex min-h-[120px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
                   placeholder='{"plate": "${LICENCE_PLATE}"}'
                 />
-                <p className="text-xs text-muted-foreground">
-                  Variabel: <code>{`\${LICENCE_PLATE}`}</code> plat,{' '}
-                  <code>{`\${CAMERA_ID}`}</code> id kamera, <code>{`\${CAMERA_NAME}`}</code> nama
-                  kamera, <code>{`\${TIMESTAMP}`}</code> waktu (UTC),{' '}
-                  <code>{`\${CONFIDENCE}`}</code> keyakinan.
-                </p>
+                <div className="overflow-hidden rounded-md border">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/50 text-muted-foreground">
+                      <tr>
+                        <th className="px-2 py-1.5 text-left font-medium">Variabel</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Isi</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Contoh</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {[
+                        ['${LICENCE_PLATE}', 'plat nomor (bentuk baku)', 'W3007CH'],
+                        ['${CAMERA_ID}', 'id kamera', '4'],
+                        ['${CAMERA_NAME}', 'nama / lokasi kamera', 'TS3 MASUK'],
+                        ['${TIMESTAMP}', 'waktu kejadian (UTC)', '2026-12-15T00:33:54Z'],
+                        ['${CONFIDENCE}', 'tingkat keyakinan (0–1)', '0.97'],
+                      ].map(([code, desc, example]) => (
+                        <tr key={code}>
+                          <td className="px-2 py-1.5 whitespace-nowrap">
+                            <code className="rounded bg-muted px-1 py-0.5 font-mono">{code}</code>
+                          </td>
+                          <td className="px-2 py-1.5 text-muted-foreground">{desc}</td>
+                          <td className="px-2 py-1.5">
+                            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
+                              {example}
+                            </code>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
 
