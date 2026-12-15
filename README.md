@@ -87,7 +87,8 @@ jadi tiap titik bisa punya endpoint webhook yang berbeda. Kalau kamera dihapus, 
 berlaku untuk semua kamera (`ON DELETE SET NULL`).
 
 Variabel yang bisa dipakai di **Body Template**: `${LICENCE_PLATE}`, `${CAMERA_ID}`,
-`${CAMERA_NAME}`, `${TIMESTAMP}` (RFC3339 UTC), `${CONFIDENCE}` (0–1, 2 desimal).
+`${CAMERA_NAME}`, `${TIMESTAMP}` (RFC3339 UTC), `${TIMESTAMP_LOCAL}` (mudah dibaca, mis. `15 Des 2026 11.32 WIB`), `${CONFIDENCE}` (0–1, 2 desimal).
+Zona `${TIMESTAMP_LOCAL}` default WIB (UTC+7); ubah lewat env `NOTIFY_TZ_OFFSET_HOURS` (mis. 8) dan `NOTIFY_TZ_LABEL` (mis. `WITA`).
 Semua disisipkan dengan aman untuk JSON (tanda kutip di nama kamera di-escape).
 Tombol **Test** memakai `${CAMERA_NAME}=TEST`, `${CAMERA_ID}=0`.
 

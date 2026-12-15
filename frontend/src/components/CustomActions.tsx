@@ -211,7 +211,7 @@ export default function CustomActions() {
     if (example === 'telegram') {
       setAuthType('NONE');
       setBodyTemplate(
-        '{\n  "chat_id": "-1001234567890",\n  "parse_mode": "HTML",\n  "text": "🚚 <b>${LICENCE_PLATE}</b>\\nKamera: ${CAMERA_NAME}\\nWaktu: ${TIMESTAMP}"\n}',
+        '{\n  "chat_id": "-1001234567890",\n  "parse_mode": "HTML",\n  "text": "🚚 <b>${LICENCE_PLATE}</b>\\nKamera: ${CAMERA_NAME}\\nWaktu: ${TIMESTAMP_LOCAL}"\n}',
       );
     } else {
       setAuthType('BASIC');
@@ -518,7 +518,8 @@ export default function CustomActions() {
                         ['${LICENCE_PLATE}', 'plat nomor (bentuk baku)', 'W3007CH'],
                         ['${CAMERA_ID}', 'id kamera', '4'],
                         ['${CAMERA_NAME}', 'nama / lokasi kamera', 'TS3 MASUK'],
-                        ['${TIMESTAMP}', 'waktu kejadian (UTC)', '2026-12-15T00:33:54Z'],
+                        ['${TIMESTAMP}', 'waktu kejadian (UTC, RFC3339)', '2026-12-15T00:33:54Z'],
+                        ['${TIMESTAMP_LOCAL}', 'waktu lokal, mudah dibaca', '15 Des 2026 07.33 WIB'],
                         ['${CONFIDENCE}', 'tingkat keyakinan (0–1)', '0.97'],
                       ].map(([code, desc, example]) => (
                         <tr key={code}>

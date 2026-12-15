@@ -120,8 +120,37 @@ fn json_escape(value: &str) -> String {
     }
 }
 
+const BULAN_ID: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+];
+
+/// Waktu mudah dibaca: "2026-12-15T04:32:32Z" -> "15 Des 2026 11.32 WIB".
+/// Zona default WIB (UTC+7); bisa diubah lewat env NOTIFY_TZ_OFFSET_HOURS / NOTIFY_TZ_LABEL.
+pub fn humanize_timestamp(rfc3339: &str) -> String {
+    use chrono::{Datelike, Timelike};
+    let Ok(utc) = chrono::DateTime::parse_from_rfc3339(rfc3339) else {
+        return rfc3339.to_string();
+    };
+    let offset_hours = crate::config::i64_var("NOTIFY_TZ_OFFSET_HOURS", 7);
+    let label = std::env::var("NOTIFY_TZ_LABEL").unwrap_or_else(|_| "WIB".to_string());
+    let Some(offset) = chrono::FixedOffset::east_opt((offset_hours * 3600) as i32) else {
+        return rfc3339.to_string();
+    };
+    let local = utc.with_timezone(&offset);
+    format!(
+        "{} {} {} {:02}.{:02} {}",
+        local.day(),
+        BULAN_ID[(local.month() - 1) as usize],
+        local.year(),
+        local.hour(),
+        local.minute(),
+        label
+    )
+}
+
 /// Ganti variabel template:
-/// `${LICENCE_PLATE}`, `${CAMERA_ID}`, `${CAMERA_NAME}`, `${TIMESTAMP}`, `${CONFIDENCE}`.
+/// `${LICENCE_PLATE}`, `${CAMERA_ID}`, `${CAMERA_NAME}`, `${TIMESTAMP}`,
+/// `${TIMESTAMP_LOCAL}`, `${CONFIDENCE}`.
 pub fn render_template(template: &str, ctx: &ActionContext) -> String {
     let mut out = template.to_string();
     for (token, value) in [
@@ -129,6 +158,10 @@ pub fn render_template(template: &str, ctx: &ActionContext) -> String {
         ("${CAMERA_ID}", ctx.camera_id.to_string()),
         ("${CAMERA_NAME}", json_escape(&ctx.camera_name)),
         ("${TIMESTAMP}", json_escape(&ctx.timestamp)),
+        (
+            "${TIMESTAMP_LOCAL}",
+            json_escape(&humanize_timestamp(&ctx.timestamp)),
+        ),
         ("${CONFIDENCE}", format!("{:.2}", ctx.confidence)),
     ] {
         out = out.replace(token, &value);
@@ -312,6 +345,18 @@ mod template_tests {
         );
         // hasil tetap JSON valid
         assert!(serde_json::from_str::<Value>(&out).is_ok());
+    }
+
+    #[test]
+    fn humanizes_timestamp_to_local_indonesian() {
+        assert_eq!(
+            humanize_timestamp("2026-12-15T04:32:32Z"),
+            "15 Des 2026 11.32 WIB"
+        );
+        assert_eq!(humanize_timestamp("bukan-tanggal"), "bukan-tanggal");
+        let ctx = ActionContext::sample();
+        let out = render_template("${TIMESTAMP_LOCAL}", &ctx);
+        assert!(out.contains("WIB"), "hasil: {out}");
     }
 
     #[test]
