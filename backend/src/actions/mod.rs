@@ -6,10 +6,22 @@ use std::net::ToSocketAddrs;
 
 use crate::error::AppError;
 
+/// `WEBHOOK_ALLOW_PRIVATE=true` -> izinkan URL ke alamat lokal/privat
+/// (mis. gateway WhatsApp di Docker/LAN). Default false (SSRF protection aktif).
+pub fn allow_private_webhooks() -> bool {
+    crate::config::bool_var("WEBHOOK_ALLOW_PRIVATE", false)
+}
+
 pub fn validate_url(url: &Url) -> Result<(), AppError> {
     let host_str = url
         .host_str()
         .ok_or_else(|| AppError::bad_request("URL missing host"))?;
+
+    // Mode jaringan lokal: alamat privat (10.x, 172.16-31.x, 192.168.x, localhost)
+    // diizinkan selama admin mengaktifkannya lewat env.
+    if allow_private_webhooks() {
+        return Ok(());
+    }
 
     if host_str.eq_ignore_ascii_case("localhost") || host_str.ends_with(".localhost") {
         return Err(AppError::forbidden("Access to localhost is restricted"));

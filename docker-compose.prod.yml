@@ -65,6 +65,7 @@ services:
       - SNAPSHOT_CROP_QUALITY=${SNAPSHOT_CROP_QUALITY:-85}
       - WEBHOOK_TIMEOUT_SECS=${WEBHOOK_TIMEOUT_SECS:-10}
       - WEBHOOK_RETRY_MAX=${WEBHOOK_RETRY_MAX:-2}
+      - WEBHOOK_ALLOW_PRIVATE=${WEBHOOK_ALLOW_PRIVATE:-false}
     volumes:
       # Persist the SQLite database outside the container
       - backend_data:/app/data

@@ -33,10 +33,14 @@ pub async fn add_custom_action(
 ) -> Result<Json<CustomActionResponse>, AppError> {
     let url = Url::parse(&payload.url).map_err(|_| AppError::bad_request("Invalid URL format"))?;
 
-    if let Some(host_str) = url.host_str() {
-        if let Ok(ip) = host_str.parse::<IpAddr>() {
-            if !is_ip_allowed(ip) {
-                return Err(AppError::forbidden("URL points to a restricted IP address"));
+    if !crate::actions::allow_private_webhooks() {
+        if let Some(host_str) = url.host_str() {
+            if let Ok(ip) = host_str.parse::<IpAddr>() {
+                if !is_ip_allowed(ip) {
+                    return Err(AppError::forbidden(
+                        "URL points to a restricted IP address. Untuk gateway di jaringan lokal, set WEBHOOK_ALLOW_PRIVATE=true di .env lalu restart backend.",
+                    ));
+                }
             }
         }
     }

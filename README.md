@@ -213,6 +213,7 @@ Env di bawah tetap didukung sebagai nilai default/awal:
 ⚠️ `PLATE_REQUIRE_DIGITS=false` atau `PLATE_MAX_REPAIRS > 1` membuat teks OSD/acak lebih mudah lolos
 sebagai plat — hanya untuk eksperimen.
 | `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRY_MAX` | `10` / `2` | Timeout & retry HTTP action |
+| `WEBHOOK_ALLOW_PRIVATE` | `false` | `true` = izinkan webhook ke alamat lokal/privat (Docker 172.x, 192.168.x, localhost). Perlu untuk gateway WhatsApp di Docker/LAN |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,
 > kredensial kamera tidak bisa didekripsi dan harus diisi ulang.
