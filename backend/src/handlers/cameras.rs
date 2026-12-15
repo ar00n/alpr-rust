@@ -330,15 +330,31 @@ pub async fn delete_camera(
     Extension(_user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    // Riwayat (plate_reads) tetap disimpan; hanya tautan kameranya dilepas supaya
+    // DELETE tidak gagal karena foreign key.
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    sqlx::query("UPDATE plate_reads SET camera_id = NULL WHERE camera_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
     let deleted = sqlx::query("DELETE FROM cameras WHERE id = ?")
         .bind(id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
 
     if deleted.rows_affected() == 0 {
+        tx.rollback().await.ok();
         return Err(AppError::not_found(format!("Kamera {} tidak ditemukan", id)));
     }
+    tx.commit()
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
 
     state.cameras.stop(id).await;
     tracing::info!("[CAM {}] dihapus", id);

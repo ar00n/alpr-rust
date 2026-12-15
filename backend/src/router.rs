@@ -96,6 +96,7 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .routes(routes!(handlers::test_custom_action))
         .routes(routes!(handlers::test_saved_action))
+        .routes(routes!(handlers::set_custom_action_enabled))
         .routes(routes!(handlers::health::stats))
         .routes(routes!(handlers::diagnostics))
         .routes(routes!(

@@ -27,6 +27,7 @@ pub async fn trigger_by_kind(
         SELECT name, method, url, auth_type, auth_data, headers, body_template, delay_seconds
         FROM custom_actions
         WHERE kind = ?
+          AND enabled = 1
           AND (camera_id IS NULL OR camera_id = ?)
         "#,
     )

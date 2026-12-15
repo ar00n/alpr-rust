@@ -3,7 +3,7 @@ import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { useCameras } from '@/lib/cameras';
 import { useQueryClient } from '@tanstack/react-query';
 import { 
-  Zap, Trash2, Pencil, AlertCircle, CheckCircle2, Play, Plus, Loader2, BookOpen,
+  Zap, Trash2, Pencil, AlertCircle, CheckCircle2, Play, Plus, Loader2, BookOpen, Pause, Power,
   Clock, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -56,6 +56,23 @@ export default function CustomActions() {
   const [expandedId, setExpandedId] = useState<number | null>(null); // Track expanded item
   // Hasil "Test" untuk action yang sudah tersimpan (pakai kredensial asli di server)
   const [testingId, setTestingId] = useState<number | null>(null);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
+
+  // Jeda / aktifkan satu action (tidak dijalankan sampai aktif lagi)
+  const toggleActionEnabled = async (action: { id: number; enabled?: boolean }) => {
+    setTogglingId(action.id);
+    setError(null);
+    try {
+      await AXIOS_INSTANCE.post(`/api/custom-actions/${action.id}/enabled`, {
+        enabled: action.enabled === false,
+      });
+      await queryClient.invalidateQueries({ queryKey: getGetCustomActionsQueryKey() });
+    } catch (err: any) {
+      setError(getErrorMessage(err) || 'Gagal mengubah status action.');
+    } finally {
+      setTogglingId(null);
+    }
+  };
   const [rowTest, setRowTest] = useState<{ id: number; ok: boolean; text: string } | null>(null);
 
   const handleTestSaved = async (action: { id: number }) => {
@@ -651,7 +668,12 @@ export default function CustomActions() {
           ) : (
             <div className="space-y-3">
               {actions.map((action: any) => (
-                <div key={action.id} className="flex flex-col p-4 border rounded-lg bg-card gap-2 transition-all">
+                <div
+                  key={action.id}
+                  className={`flex flex-col p-4 border rounded-lg bg-card gap-2 transition-all ${
+                    action.enabled === false ? 'opacity-60' : ''
+                  }`}
+                >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div 
                       className="space-y-1 overflow-hidden cursor-pointer flex-1"
@@ -683,6 +705,11 @@ export default function CustomActions() {
                         <span className="text-xs px-2 py-0.5 rounded bg-primary/10 text-primary font-mono font-normal">
                           {action.method}
                         </span>
+                        {action.enabled === false && (
+                          <span className="text-xs px-2 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-normal">
+                            dijeda
+                          </span>
+                        )}
                         {/* Show configured delay visually */}
                         {action.delay_seconds > 0 && (
                           <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-amber-500/10 text-amber-600 font-mono font-normal">
@@ -696,6 +723,25 @@ export default function CustomActions() {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        disabled={togglingId === action.id}
+                        title={
+                          action.enabled === false
+                            ? 'Aktifkan lagi: action akan dijalankan saat ada event'
+                            : 'Jeda: action tidak dijalankan sampai diaktifkan lagi'
+                        }
+                        onClick={() => toggleActionEnabled(action)}
+                      >
+                        {action.enabled === false ? (
+                          <Power className="w-4 h-4 sm:mr-1" />
+                        ) : (
+                          <Pause className="w-4 h-4 sm:mr-1" />
+                        )}
+                        <span className="hidden sm:inline">{action.enabled === false ? 'Aktifkan' : 'Jeda'}</span>
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"

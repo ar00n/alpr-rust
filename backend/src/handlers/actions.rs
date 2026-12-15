@@ -107,6 +107,7 @@ pub async fn add_custom_action(
         delay_seconds: Some(delay),
         kind,
         camera_id: payload.camera_id,
+        enabled: true,
     }))
 }
 
@@ -235,12 +236,22 @@ pub async fn get_custom_actions(
     Extension(_user): Extension<User>,
 ) -> Result<Json<Vec<CustomActionResponse>>, AppError> {
     let records: Vec<(
-        i64, String, String, String, String, Option<String>, Option<String>, Option<i64>, String,
+        i64,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
         Option<i64>,
+        String,
+        Option<i64>,
+        bool,
     )> = sqlx::query_as(
         r#"
-        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id
+        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id, enabled
         FROM custom_actions
+        ORDER BY id
         "#,
     )
     .fetch_all(&state.db)
@@ -249,7 +260,7 @@ pub async fn get_custom_actions(
 
     let actions: Vec<CustomActionResponse> = records
         .into_iter()
-        .map(|(id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id)| {
+        .map(|(id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id, enabled)| {
             CustomActionResponse {
                 id,
                 name,
@@ -261,6 +272,7 @@ pub async fn get_custom_actions(
                 delay_seconds,
                 kind,
                 camera_id,
+                enabled,
             }
         })
         .collect();
@@ -355,7 +367,7 @@ pub async fn update_custom_action(
     let delay = payload.delay_seconds.unwrap_or(0);
 
     let updated = sqlx::query_as::<_, (
-        i64, String, String, String, String, Option<String>,
+        i64, String, String, String, String, Option<String>, bool,
     )>(
         r#"
         UPDATE custom_actions
@@ -363,7 +375,7 @@ pub async fn update_custom_action(
             auth_data = COALESCE(?, auth_data),
             headers = ?, body_template = ?, delay_seconds = ?, kind = ?, camera_id = ?
         WHERE id = ?
-        RETURNING id, name, method, url, auth_type, headers
+        RETURNING id, name, method, url, auth_type, headers, enabled
         "#,
     )
     .bind(&payload.name)
@@ -382,7 +394,7 @@ pub async fn update_custom_action(
     .map_err(|e| AppError::internal(e.to_string()))?
     .ok_or_else(|| AppError::not_found("Custom action tidak ditemukan"))?;
 
-    let (id, name, method, url, auth_type, headers) = updated;
+    let (id, name, method, url, auth_type, headers, enabled) = updated;
 
     Ok(Json(CustomActionResponse {
         id,
@@ -395,5 +407,46 @@ pub async fn update_custom_action(
         delay_seconds: Some(delay),
         kind,
         camera_id: payload.camera_id,
+        enabled,
     }))
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct SetActionEnabledPayload {
+    pub enabled: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/custom-actions/{id}/enabled",
+    params(("id" = i64, Path, description = "Custom Action ID")),
+    request_body = SetActionEnabledPayload,
+    responses(
+        (status = 200, description = "Saklar jeda action diubah"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Action tidak ditemukan", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Custom Actions"
+)]
+/// Aktifkan / jeda (pause) satu action tanpa mengubah isinya.
+pub async fn set_custom_action_enabled(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(payload): Json<SetActionEnabledPayload>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let updated: Option<i64> = sqlx::query_scalar(
+        "UPDATE custom_actions SET enabled = ? WHERE id = ? RETURNING id",
+    )
+    .bind(payload.enabled)
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    if updated.is_none() {
+        return Err(AppError::not_found(format!("Action {} tidak ditemukan", id)));
+    }
+    Ok(Json(serde_json::json!({ "id": id, "enabled": payload.enabled })))
 }

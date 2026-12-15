@@ -462,6 +462,8 @@ pub struct CustomActionResponse {
     pub kind: String,
     /// Kamera yang memicu action ini (None = semua kamera).
     pub camera_id: Option<i64>,
+    /// false = dijeda (tidak dijalankan saat ada event).
+    pub enabled: bool,
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
