@@ -168,11 +168,16 @@ function DisplayTile({
                 </span>
                 <span
                   className={`flex items-center gap-1 text-xs font-semibold ${
-                    plate.was_allowed ? 'text-emerald-400' : 'text-red-400'
+                    plate.was_allowed ? 'text-emerald-400' : 'text-slate-400'
                   }`}
+                  title={
+                    plate.was_allowed
+                      ? 'Ada di daftar izin'
+                      : 'Tidak ada di daftar izin'
+                  }
                 >
                   {plate.was_allowed ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-                  {plate.was_allowed ? 'ALLOWED' : 'DENIED'}
+                  {plate.was_allowed ? 'TERDAFTAR' : 'BELUM TERDAFTAR'}
                 </span>
               </span>
             </div>

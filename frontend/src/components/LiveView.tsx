@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Camera, AlertCircle, Loader2, RefreshCw, CheckCircle2, XCircle, Maximize2, Minimize2 } from 'lucide-react';
+import { Camera, AlertCircle, Loader2, RefreshCw, CheckCircle2, Maximize2, Minimize2 } from 'lucide-react';
 import type { PlateRead } from '@/lib/rust_api/schema';
 import { useMjpegStream } from '@/src/hooks/useMjpegStream';
 import { useCameras, type Camera as CameraModel } from '@/lib/cameras';
@@ -236,14 +236,23 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
                     </div>
                     <div className="flex flex-col items-end gap-1 shrink-0">
                       <span
+                        title={
+                          plate.was_allowed
+                            ? 'Ada di daftar izin (allow list)'
+                            : 'Tidak ada di daftar izin (allow list)'
+                        }
                         className={
                           plate.was_allowed
                             ? 'flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400'
-                            : 'flex items-center gap-1 text-[11px] font-medium text-destructive'
+                            : 'flex items-center gap-1 text-[11px] font-medium text-muted-foreground'
                         }
                       >
-                        {plate.was_allowed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
-                        {plate.was_allowed ? 'Allowed' : 'Denied'}
+                        {plate.was_allowed ? (
+                          <CheckCircle2 size={12} />
+                        ) : (
+                          <span className="h-2 w-2 rounded-full bg-muted-foreground/50" />
+                        )}
+                        {plate.was_allowed ? 'Terdaftar' : 'Belum terdaftar'}
                       </span>
                       <Badge
                         variant={plate.confidence >= 0.9 ? 'secondary' : 'outline'}
