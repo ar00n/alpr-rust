@@ -5,39 +5,57 @@ use crate::{
     actions::execute_action, crypto::decrypt_data, error::AppError, models::CreateCustomAction,
 };
 
-pub async fn trigger_api(
+/// Jalankan aksi bertipe tertentu ("gate" atau "webhook").
+///
+/// - gate   : perintah buka gerbang. SEKALI kirim (tanpa retry) supaya tidak
+///            terjadi perintah ganda; timeout pendek.
+/// - webhook: notifikasi/integrasi. Boleh retry (5xx/429 koneksi) dan timeout normal.
+pub async fn trigger_by_kind(
     conn: &Pool<Sqlite>,
     encryption_key: &Vec<u8>,
     plate: &str,
-) -> Result<(), AppError> {
-    tracing::debug!(
-        "[GATE ACTUATION] Triggered open command for plate: {}",
+    kind: &str,
+) -> Result<usize, AppError> {
+    let allow_retry = kind == "webhook";
+
+    let records = sqlx::query_as::<_, (
+        String, String, String, String, Option<String>, Option<String>, Option<String>, Option<i64>,
+    )>(
+        r#"
+        SELECT name, method, url, auth_type, auth_data, headers, body_template, delay_seconds
+        FROM custom_actions
+        WHERE kind = ?
+        "#,
+    )
+    .bind(kind)
+    .fetch_all(conn)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    if records.is_empty() {
+        return Ok(0);
+    }
+
+    tracing::info!(
+        "[{}] {} aksi akan dijalankan untuk plat {}",
+        if kind == "gate" { "GATE" } else { "WEBHOOK" },
+        records.len(),
         plate
     );
-
-    let records = sqlx::query!(
-        r#"
-        SELECT name, method, url, auth_type, auth_data, headers, body_template, delay_seconds 
-        FROM custom_actions
-        "#
-    )
-    .fetch_all(conn)
-    .await?;
-
-    tracing::debug!("{:#?}", records);
 
     let mut actions = Vec::new();
 
     for rec in records {
-        let headers_val = rec.headers.and_then(|h| serde_json::from_str(&h).ok());
+        let (name, method, url, auth_type, auth_data_raw, headers_raw, body_template, delay_seconds) = rec;
+        let headers_val = headers_raw.and_then(|h| serde_json::from_str(&h).ok());
 
-        let decrypted_auth = match rec.auth_data.as_deref().filter(|s| !s.is_empty()) {
+        let decrypted_auth = match auth_data_raw.as_deref().filter(|s| !s.is_empty()) {
             Some(data) => match decrypt_data(data, encryption_key) {
                 Ok(decrypted) => Some(decrypted),
                 Err(err) => {
                     tracing::error!(
                         "Failed to decrypt auth_data for action '{}': {:?}",
-                        rec.name,
+                        name,
                         err
                     );
                     continue;
@@ -52,7 +70,7 @@ pub async fn trigger_api(
                 Err(err) => {
                     tracing::error!(
                         "Failed to parse decrypted auth_data JSON for action '{}': {:?}",
-                        rec.name,
+                        name,
                         err
                     );
                     continue;
@@ -62,14 +80,15 @@ pub async fn trigger_api(
         };
 
         actions.push(CreateCustomAction {
-            name: rec.name,
-            method: rec.method,
-            url: rec.url,
-            auth_type: rec.auth_type,
+            name: name,
+            method: method,
+            url: url,
+            auth_type: auth_type,
             auth_data,
             headers: headers_val,
-            body_template: rec.body_template,
-            delay_seconds: rec.delay_seconds, // Map delay
+            body_template: body_template,
+            delay_seconds: delay_seconds,
+            kind: Some(kind.to_string()),
         });
     }
 
@@ -88,6 +107,7 @@ pub async fn trigger_api(
             &action.auth_type,
             action.auth_data.as_ref(),
             plate,
+            allow_retry,
         )
         .await
     });
@@ -110,5 +130,23 @@ pub async fn trigger_api(
         }
     }
 
-    Ok(())
+    Ok(actions.len())
+}
+
+/// Perintah buka gerbang: hanya aksi `kind = 'gate'`, tanpa retry.
+pub async fn trigger_gate(
+    conn: &Pool<Sqlite>,
+    encryption_key: &Vec<u8>,
+    plate: &str,
+) -> Result<usize, AppError> {
+    trigger_by_kind(conn, encryption_key, plate, "gate").await
+}
+
+/// Notifikasi/integrasi: hanya aksi `kind = 'webhook'`, boleh retry.
+pub async fn trigger_webhook(
+    conn: &Pool<Sqlite>,
+    encryption_key: &Vec<u8>,
+    plate: &str,
+) -> Result<usize, AppError> {
+    trigger_by_kind(conn, encryption_key, plate, "webhook").await
 }

@@ -30,6 +30,19 @@ export default function EngineSettings() {
   });
   const gateEnabled = gateQuery.data?.gate_enabled ?? true;
 
+  // Saklar webhook/notifikasi (terpisah dari gerbang)
+  const webhookQuery = useQuery({
+    queryKey: ['webhook-enabled'],
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ webhook_enabled: boolean }>('/api/settings/webhook').then((r) => r.data),
+  });
+  const webhookMutation = useMutation({
+    mutationFn: (webhook_enabled: boolean) =>
+      AXIOS_INSTANCE.put('/api/settings/webhook', { webhook_enabled }).then((r) => r.data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['webhook-enabled'] }),
+  });
+  const webhookEnabled = webhookQuery.data?.webhook_enabled ?? true;
+
   // Min Confidence State & Hooks
   const { data: confidenceData, isLoading: isLoadingConfidence } = useGetMinConfidence();
   const updateConfidenceMutation = useUpdateMinConfidence();
@@ -63,8 +76,25 @@ export default function EngineSettings() {
       </CardHeader>
       <CardContent className="space-y-8">
 
-        {/* Saklar trigger gerbang */}
-        <div className="space-y-2 rounded-md border p-3">
+        {/* Saklar webhook & gerbang (dipisah) */}
+        <div className="space-y-3 rounded-md border p-3">
+          <label className="flex items-start gap-2.5 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={webhookEnabled}
+              disabled={webhookQuery.isLoading || webhookMutation.isPending}
+              onChange={(e) => webhookMutation.mutate(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Kirim webhook / notifikasi</span>
+              <span className="block text-xs text-muted-foreground">
+                Untuk setiap plat yang terdeteksi, data dikirim ke aplikasi lain (aksi berjenis
+                “webhook”). Tidak tergantung daftar izin.
+              </span>
+            </span>
+          </label>
+
           <label className="flex items-start gap-2.5 text-sm">
             <input
               type="checkbox"
@@ -74,10 +104,10 @@ export default function EngineSettings() {
               onChange={(e) => gateMutation.mutate(e.target.checked)}
             />
             <span>
-              <span className="font-medium">Aktifkan trigger gerbang / webhook</span>
+              <span className="font-medium">Buka gerbang otomatis</span>
               <span className="block text-xs text-muted-foreground">
-                Matikan sementara: plat tetap dideteksi, disimpan, dan dicek allow list —
-                tapi tidak ada HTTP action yang dipanggil.
+                Hanya untuk plat yang ada di daftar izin, dan hanya aksi berjenis “gerbang”.
+                Biarkan mati kalau belum dipakai.
               </span>
             </span>
           </label>

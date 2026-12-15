@@ -97,6 +97,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|v| v == "true" || v == "1")
             .unwrap_or(true);
 
+    let webhook_enabled: bool =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'webhook_enabled'")
+            .fetch_optional(&db)
+            .await?
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(true);
+
     let min_confidence: f32 =
         sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'min_confidence'")
             .fetch_optional(&db)
@@ -110,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             trim_history_days,
             min_confidence,
             gate_enabled,
+            webhook_enabled,
         });
 
     let encryption_key = get_or_create_key().unwrap();

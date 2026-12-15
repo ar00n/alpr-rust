@@ -30,6 +30,7 @@ export default function CustomActions() {
   const [url, setUrl] = useState('');
   const [method, setMethod] = useState('POST');
   const [delaySeconds, setDelaySeconds] = useState<number | ''>(''); // <-- Delay state
+  const [kind, setKind] = useState<'webhook' | 'gate'>('webhook');
   const [authType, setAuthType] = useState('NONE');
   const [authToken, setAuthToken] = useState('');
   const [authUsername, setAuthUsername] = useState('');
@@ -75,6 +76,7 @@ export default function CustomActions() {
       name: name.trim() || 'Unnamed Action',
       url,
       method,
+      kind,
       delay_seconds: delaySeconds === '' ? 0 : Number(delaySeconds), // <-- Set delay
       auth_type: authType,
       auth_data: authData,
@@ -158,6 +160,41 @@ export default function CustomActions() {
         </CardHeader>
         <CardContent>
           <form className="space-y-4" onSubmit={handleSave}>
+            <div className="space-y-2 rounded-md border p-3">
+              <Label>Jenis aksi</Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className={`flex items-start gap-2 rounded-md border p-2 text-sm cursor-pointer ${kind === 'webhook' ? 'border-primary bg-primary/5' : ''}`}>
+                  <input
+                    type="radio"
+                    name="kind"
+                    className="mt-0.5 h-4 w-4"
+                    checked={kind === 'webhook'}
+                    onChange={() => setKind('webhook')}
+                  />
+                  <span>
+                    <span className="font-medium">Kirim notifikasi (webhook)</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Dipanggil untuk setiap plat terdeteksi. Boleh retry.
+                    </span>
+                  </span>
+                </label>
+                <label className={`flex items-start gap-2 rounded-md border p-2 text-sm cursor-pointer ${kind === 'gate' ? 'border-primary bg-primary/5' : ''}`}>
+                  <input
+                    type="radio"
+                    name="kind"
+                    className="mt-0.5 h-4 w-4"
+                    checked={kind === 'gate'}
+                    onChange={() => setKind('gate')}
+                  />
+                  <span>
+                    <span className="font-medium">Buka gerbang (kritis)</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Hanya plat di daftar izin, dikirim sekali tanpa retry.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-2">
                 <Label>Action Name</Label>
@@ -359,6 +396,15 @@ export default function CustomActions() {
                     >
                       <h4 className="font-semibold text-sm flex items-center gap-2">
                         {action.name}
+                        <span
+                          className={`text-xs px-2 py-0.5 rounded font-normal ${
+                            (action as { kind?: string }).kind === 'gate'
+                              ? 'bg-red-500/10 text-red-600'
+                              : 'bg-emerald-500/10 text-emerald-600'
+                          }`}
+                        >
+                          {(action as { kind?: string }).kind === 'gate' ? 'gerbang' : 'webhook'}
+                        </span>
                         <span className="text-xs px-2 py-0.5 rounded bg-primary/10 text-primary font-mono font-normal">
                           {action.method}
                         </span>

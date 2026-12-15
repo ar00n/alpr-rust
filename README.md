@@ -55,6 +55,17 @@ manusia → dataset latih.
 - **Export dataset CSV** (`file,label,plate_ocr,plate_raw`) dari baris yang sudah
   diverifikasi → siap dipakai retrain model OCR.
 
+### Webhook vs Gerbang
+
+Aksi HTTP (`Actions`) punya **jenis**:
+
+| Jenis | Kapan dipanggil | Retry | Timeout |
+|---|---|---|---|
+| `webhook` | setiap plat **CONFIRMED** (tidak tergantung allow list), bila saklar webhook ON | ya (5xx/429) | `WEBHOOK_TIMEOUT_SECS` (10 s) |
+| `gate` | hanya plat di **allow list** + saklar gerbang ON | **tidak** (perintah buka tidak boleh ganda) | `GATE_TIMEOUT_SECS` (3 s) |
+
+Keduanya saklar terpisah di Settings → Processing Engine. Aksi lama (tanpa `kind`) dianggap `gate`.
+
 ### Observability
 - **Tab Diagnostics** (admin): status per kamera (`healthy/degraded/offline/disabled/starting`),
   FPS konfigurasi/nyata/inferensi, drop %, latency rata-rata & P95, queue latency,
@@ -265,7 +276,8 @@ dilindungi dari pembersihan berbasis batas ukuran.
 | Display key | read-only, hanya `GET /api/cameras`, `/api/history`, `/api/snapshot`, `/api/stream`, `/api/health`, `/api/display-config`; bisa di-rotate/cabut dari Settings |
 | Kredensial RTSP | dienkripsi AES-256-GCM di DB, diredaksi di log & respons API; `encryption_key.txt` wajib ikut backup |
 | Webhook | hanya `http/https`, host di-resolve dan IP privat/loopback ditolak (SSRF), timeout 10 s, retry 2× untuk 5xx/429 |
-| Gate | saklar `gate_enabled` (Settings → Processing Engine). Untuk deployment monitoring-only, **matikan** saklar ini |
+| Gate | saklar **"Buka gerbang otomatis"** (`gate_enabled`), hanya untuk aksi berjenis “gerbang”. Default matikan bila belum dipakai |
+| Webhook | saklar **"Kirim webhook / notifikasi"** (`webhook_enabled`), terpisah dari gerbang; dipanggil untuk setiap plat terkonfirmasi |
 | CORS | default menolak lintas-origin; set `CORS_ALLOWED_ORIGINS` bila perlu |
 
 **Jangan** mengekspos ke internet: port backend `3000` (API admin + Swagger), file `data/anpr.db`,

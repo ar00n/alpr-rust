@@ -224,6 +224,11 @@ pub struct GateEnabledPayload {
     pub gate_enabled: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WebhookEnabledPayload {
+    pub webhook_enabled: bool,
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UserLoginRequest {
     pub username: String,
@@ -253,8 +258,10 @@ pub struct PipelineConfig {
     pub trim_snapshots_mb: Option<u64>,
     pub trim_history_days: Option<u64>,
     pub min_confidence: f32,
-    /// Saklar darurat: false = jangan panggil webhook/gerbang sama sekali.
+    /// Saklar gerbang (buka palang). Hanya untuk aksi kind = "gate".
     pub gate_enabled: bool,
+    /// Saklar webhook/notifikasi (kind = "webhook"), terpisah dari gerbang.
+    pub webhook_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +301,10 @@ pub struct CreateCustomAction {
     #[schema(example = "{\"plate\": \"${LICENCE_PLATE}\"}")]
     pub body_template: Option<String>,
     pub delay_seconds: Option<i64>,
+    /// "gate" (buka gerbang, kritis) atau "webhook" (notifikasi/integrasi).
+    /// Kosong = "gate" (perilaku lama).
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -307,6 +318,8 @@ pub struct CustomActionResponse {
     pub headers: Option<serde_json::Value>,
     pub body_template: Option<String>,
     pub delay_seconds: Option<i64>,
+    /// "gate" atau "webhook"
+    pub kind: String,
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]

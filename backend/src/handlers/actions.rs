@@ -44,6 +44,16 @@ pub async fn add_custom_action(
     Method::from_bytes(payload.method.to_uppercase().as_bytes())
         .map_err(|_| AppError::bad_request("Invalid HTTP method"))?;
 
+    let kind = payload
+        .kind
+        .as_deref()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| "gate".to_string());
+    if kind != "gate" && kind != "webhook" {
+        return Err(AppError::bad_request("kind harus 'gate' atau 'webhook'"));
+    }
+
     // --- ENCRYPTION ---
     // Convert and encrypt auth_data if it is provided
     let auth_data_str = match payload.auth_data.as_ref() {
@@ -59,25 +69,27 @@ pub async fn add_custom_action(
 
     let delay = payload.delay_seconds.unwrap_or(0);
 
-    let action_id = sqlx::query_scalar!(
+    let action_id: i64 = sqlx::query_scalar(
         r#"
         INSERT INTO custom_actions (
-            name, method, url, auth_type, auth_data, headers, body_template, delay_seconds
+            name, method, url, auth_type, auth_data, headers, body_template, delay_seconds, kind
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         "#,
-        payload.name,
-        payload.method,
-        payload.url,
-        payload.auth_type,
-        auth_data_str,
-        headers_str,
-        payload.body_template,
-        delay
     )
+    .bind(&payload.name)
+    .bind(&payload.method)
+    .bind(&payload.url)
+    .bind(&payload.auth_type)
+    .bind(&auth_data_str)
+    .bind(&headers_str)
+    .bind(&payload.body_template)
+    .bind(delay)
+    .bind(&kind)
     .fetch_one(&state.db)
-    .await?;
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
 
     Ok(Json(CustomActionResponse {
         id: action_id,
@@ -88,6 +100,7 @@ pub async fn add_custom_action(
         headers: payload.headers,
         body_template: payload.body_template,
         delay_seconds: Some(delay),
+        kind,
     }))
 }
 
@@ -122,6 +135,11 @@ pub async fn test_custom_action(
         &payload.auth_type,
         payload.auth_data.as_ref(),
         "TEST_PLATE_123",
+        payload
+            .kind
+            .as_deref()
+            .map(|k| k.eq_ignore_ascii_case("webhook"))
+            .unwrap_or(false),
     )
     .await?;
 
@@ -142,29 +160,31 @@ pub async fn get_custom_actions(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
 ) -> Result<Json<Vec<CustomActionResponse>>, AppError> {
-    let records = sqlx::query!(
+    let records: Vec<(
+        i64, String, String, String, String, Option<String>, Option<String>, Option<i64>, String,
+    )> = sqlx::query_as(
         r#"
-        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds 
+        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind
         FROM custom_actions
-        "#
+        "#,
     )
     .fetch_all(&state.db)
-    .await?;
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
 
-    let actions = records
+    let actions: Vec<CustomActionResponse> = records
         .into_iter()
-        .map(|rec| {
-            let headers_val = rec.headers.and_then(|h| serde_json::from_str(&h).ok());
-
+        .map(|(id, name, method, url, auth_type, headers, body_template, delay_seconds, kind)| {
             CustomActionResponse {
-                id: rec.id,
-                name: rec.name,
-                method: rec.method,
-                url: rec.url,
-                auth_type: rec.auth_type,
-                headers: headers_val,
-                body_template: rec.body_template,
-                delay_seconds: rec.delay_seconds,
+                id,
+                name,
+                method,
+                url,
+                auth_type,
+                headers: headers.and_then(|h| serde_json::from_str(&h).ok()),
+                body_template,
+                delay_seconds,
+                kind,
             }
         })
         .collect();

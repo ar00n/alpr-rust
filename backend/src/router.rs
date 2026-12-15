@@ -83,6 +83,10 @@ pub fn build_router(state: AppState) -> Router {
             handlers::update_gate_enabled
         ))
         .routes(routes!(
+            handlers::get_webhook_enabled,
+            handlers::update_webhook_enabled
+        ))
+        .routes(routes!(
             handlers::add_custom_action,
             handlers::get_custom_actions,
             handlers::delete_custom_action

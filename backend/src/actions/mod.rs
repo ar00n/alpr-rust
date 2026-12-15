@@ -84,6 +84,7 @@ pub async fn execute_action(
     auth_type: &str,
     auth_data: Option<&Value>,
     licence_plate: &str,
+    allow_retry: bool,
 ) -> Result<(u16, String), AppError> {
     let url = Url::parse(action_url).map_err(|_| AppError::bad_request("Failed to parse url"))?;
 
@@ -93,14 +94,17 @@ pub async fn execute_action(
         .map_err(|_| AppError::bad_request("Invalid method type."))?;
 
     // Timeout wajib: tanpa ini worker bisa menggantung saat endpoint lambat.
-    let timeout_secs: u64 = std::env::var("WEBHOOK_TIMEOUT_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(10);
-    let retry_max: u32 = std::env::var("WEBHOOK_RETRY_MAX")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2);
+    let timeout_secs: u64 = if allow_retry {
+        crate::config::u64_var("WEBHOOK_TIMEOUT_SECS", 10)
+    } else {
+        crate::config::u64_var("GATE_TIMEOUT_SECS", 3)
+    };
+    // gate (kritis): jangan pernah retry supaya perintah buka tidak terkirim ganda.
+    let retry_max: u32 = if allow_retry {
+        crate::config::u32_var("WEBHOOK_RETRY_MAX", 2)
+    } else {
+        0
+    };
 
     let client = Client::builder()
         .timeout(Duration::from_secs(timeout_secs.max(1)))

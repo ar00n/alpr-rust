@@ -396,24 +396,43 @@ pub fn start_lpr_system(
                     let db_for_gate = db_pool.clone();
                     let encryption_key_clone = encryption_key.clone();
                     let gate_enabled = config_rx.borrow().gate_enabled;
+                    let webhook_enabled = config_rx.borrow().webhook_enabled;
 
                     tasks.spawn(async move {
-                        // Kandidat UNCONFIRMED tidak boleh memicu gate/access control.
+                        // Kandidat UNCONFIRMED tidak boleh memicu webhook maupun gate.
                         if event_for_gate.detection_status != "CONFIRMED" {
                             return;
                         }
+
+                        // WEBHOOK: untuk SETIAP plat terkonfirmasi, tidak tergantung allow list.
+                        if webhook_enabled {
+                            let _ = gate::trigger_webhook(
+                                &db_for_gate,
+                                &encryption_key_clone,
+                                &event_for_gate.plate,
+                            )
+                            .await;
+                        }
+
+                        // GATE: hanya plat di allow list dan hanya jika saklar gerbang aktif.
                         if !gate_enabled {
                             crate::metrics::bump(&crate::metrics::GATE_SKIPPED);
                             tracing::info!(
-                                "[GATE] dilewati untuk {} (trigger dimatikan di Settings)",
+                                "[GATE] dilewati untuk {} (saklar gerbang mati di Settings)",
                                 event_for_gate.plate
                             );
                             return;
                         }
 
-                        let is_allowed = db::check_whitelist(&event_for_gate.plate, &db_for_gate).await;
+                        let is_allowed =
+                            db::check_whitelist(&event_for_gate.plate, &db_for_gate).await;
                         if is_allowed {
-                            let _ = gate::trigger_api(&db_for_gate, &encryption_key_clone, &event_for_gate.plate).await;
+                            let _ = gate::trigger_gate(
+                                &db_for_gate,
+                                &encryption_key_clone,
+                                &event_for_gate.plate,
+                            )
+                            .await;
                         }
                     });
                 }

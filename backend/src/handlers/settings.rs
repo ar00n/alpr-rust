@@ -4,7 +4,7 @@ use crate::{
     error::{AppError, AppErrorResponse},
     models::{
         GateEnabledPayload, UpdateMinConfidencePayload, UpdateTrimHistoryPayload,
-        UpdateTrimSnapshotsPayload, User,
+        UpdateTrimSnapshotsPayload, User, WebhookEnabledPayload,
     },
     state::AppState,
 };
@@ -256,5 +256,58 @@ pub async fn update_gate_enabled(
 
     Ok(Json(
         serde_json::json!({"status": "success", "gate_enabled": payload.gate_enabled}),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/settings/webhook",
+    responses(
+        (status = 200, description = "Status saklar webhook", body = WebhookEnabledPayload),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Settings"
+)]
+pub async fn get_webhook_enabled(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+) -> Json<WebhookEnabledPayload> {
+    Json(WebhookEnabledPayload {
+        webhook_enabled: state.pipeline_config_tx.borrow().webhook_enabled,
+    })
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/settings/webhook",
+    request_body = WebhookEnabledPayload,
+    responses(
+        (status = 200, description = "Saklar webhook diperbarui", body = Object),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Settings"
+)]
+pub async fn update_webhook_enabled(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<WebhookEnabledPayload>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    update_db_setting(&state.db, "webhook_enabled", Some(payload.webhook_enabled.to_string())).await?;
+
+    state
+        .pipeline_config_tx
+        .send_modify(|config| config.webhook_enabled = payload.webhook_enabled);
+
+    tracing::info!(
+        "[WEBHOOK] trigger {}",
+        if payload.webhook_enabled { "diaktifkan" } else { "dimatikan" }
+    );
+
+    Ok(Json(
+        serde_json::json!({"status": "success", "webhook_enabled": payload.webhook_enabled}),
     ))
 }
