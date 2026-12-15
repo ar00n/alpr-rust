@@ -54,6 +54,34 @@ export default function CustomActions() {
   const [testResult, setTestResult] = useState<{ status: number; body: string } | null>(null);
   
   const [expandedId, setExpandedId] = useState<number | null>(null); // Track expanded item
+  // Hasil "Test" untuk action yang sudah tersimpan (pakai kredensial asli di server)
+  const [testingId, setTestingId] = useState<number | null>(null);
+  const [rowTest, setRowTest] = useState<{ id: number; ok: boolean; text: string } | null>(null);
+
+  const handleTestSaved = async (action: { id: number }) => {
+    setTestingId(action.id);
+    setRowTest(null);
+    try {
+      const res = await AXIOS_INSTANCE.post<{ status: number; body: string }>(
+        `/api/custom-actions/${action.id}/test`,
+      );
+      const ok = res.data.status >= 200 && res.data.status < 300;
+      const snippet = (res.data.body || '').replace(/\s+/g, ' ').slice(0, 160);
+      setRowTest({
+        id: action.id,
+        ok,
+        text: `HTTP ${res.data.status}${snippet ? ` · ${snippet}` : ''}`,
+      });
+    } catch (err: any) {
+      setRowTest({
+        id: action.id,
+        ok: false,
+        text: getErrorMessage(err) || 'Gagal menghubungi server',
+      });
+    } finally {
+      setTestingId(null);
+    }
+  };
 
   const buildPayload = () => {
     let headersObj = null;
@@ -667,7 +695,22 @@ export default function CustomActions() {
                         {action.url}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        title="Kirim permintaan uji dengan plat contoh TEST_PLATE_123"
+                        disabled={testingId === action.id}
+                        onClick={() => handleTestSaved(action)}
+                      >
+                        {testingId === action.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin sm:mr-1" />
+                        ) : (
+                          <Play className="w-4 h-4 sm:mr-1" />
+                        )}
+                        <span className="hidden sm:inline">Test</span>
+                      </Button>
                       <Button 
                         variant="outline" 
                         size="sm"
@@ -698,6 +741,18 @@ export default function CustomActions() {
                       </Button>
                     </div>
                   </div>
+
+                  {rowTest && rowTest.id === action.id && (
+                    <p
+                      className={`rounded-md border px-2 py-1 text-xs break-all ${
+                        rowTest.ok
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {rowTest.ok ? '✓ Terkirim' : '✗ Gagal'} — {rowTest.text}
+                    </p>
+                  )}
 
                   {expandedId === action.id && (
                     <div className="mt-3 pt-3 border-t space-y-3 text-sm animate-in fade-in slide-in-from-top-2">

@@ -153,6 +153,74 @@ pub async fn test_custom_action(
 }
 
 #[utoipa::path(
+    post,
+    path = "/api/custom-actions/{id}/test",
+    params(("id" = i64, Path, description = "Action id")),
+    responses(
+        (status = 200, description = "Action executed successfully", body = TestActionResponse),
+        (status = 400, description = "Execution failed", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Action not found", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Custom Actions"
+)]
+/// Test action yang SUDAH tersimpan, memakai kredensial aslinya (auth_data di dekripsi di sini).
+pub async fn test_saved_action(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Json<TestActionResponse>, AppError> {
+    let row: Option<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT name, method, url, auth_type, auth_data, headers, body_template, kind          FROM custom_actions WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let Some((_name, method, url, auth_type, auth_data_raw, headers_raw, body_template, kind)) = row
+    else {
+        return Err(AppError::not_found(format!("Action {} tidak ditemukan", id)));
+    };
+
+    let auth_data = match auth_data_raw.as_deref().filter(|s| !s.is_empty()) {
+        Some(data) => {
+            let decrypted = crate::crypto::decrypt_data(data, &state.encryption_key)?;
+            Some(
+                serde_json::from_str::<serde_json::Value>(&decrypted)
+                    .map_err(|e| AppError::internal(e.to_string()))?,
+            )
+        }
+        None => None,
+    };
+    let headers_val = headers_raw.and_then(|h| serde_json::from_str::<serde_json::Value>(&h).ok());
+
+    let (status, body) = execute_action(
+        &url,
+        &method,
+        body_template.as_deref(),
+        headers_val.as_ref(),
+        &auth_type,
+        auth_data.as_ref(),
+        &crate::actions::ActionContext::sample(),
+        kind.eq_ignore_ascii_case("webhook"),
+    )
+    .await?;
+
+    Ok(Json(TestActionResponse { status, body }))
+}
+
+#[utoipa::path(
     get,
     path = "/api/custom-actions",
     responses(
