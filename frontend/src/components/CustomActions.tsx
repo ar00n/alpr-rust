@@ -3,7 +3,7 @@ import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { useCameras } from '@/lib/cameras';
 import { useQueryClient } from '@tanstack/react-query';
 import { 
-  Zap, Trash2, Pencil, AlertCircle, CheckCircle2, Play, Plus, Loader2,
+  Zap, Trash2, Pencil, AlertCircle, CheckCircle2, Play, Plus, Loader2, BookOpen,
   Clock, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -36,6 +36,7 @@ export default function CustomActions() {
   const [cameraId, setCameraId] = useState<string>('');
   const { data: cameras } = useCameras();
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
   const [authType, setAuthType] = useState('NONE');
   const [authToken, setAuthToken] = useState('');
   const [authUsername, setAuthUsername] = useState('');
@@ -203,8 +204,112 @@ export default function CustomActions() {
     }
   };
 
+  const applyExample = (example: 'telegram' | 'whatsapp') => {
+    setKind('webhook');
+    setMethod('POST');
+    setHeadersStr('{\n  "Content-Type": "application/json"\n}');
+    if (example === 'telegram') {
+      setAuthType('NONE');
+      setBodyTemplate(
+        '{\n  "chat_id": "-1001234567890",\n  "parse_mode": "HTML",\n  "text": "🚚 <b>${LICENCE_PLATE}</b>\\nKamera: ${CAMERA_NAME}\\nWaktu: ${TIMESTAMP}"\n}',
+      );
+    } else {
+      setAuthType('BASIC');
+      setBodyTemplate(
+        '{\n  "phone": "628123456789@s.whatsapp.net",\n  "message": "Plat ${LICENCE_PLATE} terdeteksi di ${CAMERA_NAME}"\n}',
+      );
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Panduan integrasi */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <BookOpen className="w-4 h-4 text-primary" />
+            Panduan Webhook (Telegram / WhatsApp)
+            <button
+              type="button"
+              className="ml-auto text-xs text-muted-foreground underline"
+              onClick={() => setShowHelp(!showHelp)}
+            >
+              {showHelp ? 'Sembunyikan' : 'Tampilkan'}
+            </button>
+          </CardTitle>
+          <CardDescription>
+            Contoh siap pakai untuk mengirim notifikasi plat ke Telegram bot atau gateway
+            WhatsApp (GOWA).
+          </CardDescription>
+        </CardHeader>
+        {showHelp && (
+          <CardContent className="space-y-4 text-sm">
+            <div className="rounded-md border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium">Telegram Bot</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => applyExample('telegram')}>
+                  Pakai template
+                </Button>
+              </div>
+              <ul className="list-disc pl-4 text-xs text-muted-foreground space-y-1">
+                <li>
+                  Target URL: <code className="rounded bg-muted px-1">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage</code>
+                </li>
+                <li>Authentication Type: <b>None</b> (token sudah di URL)</li>
+                <li>
+                  <code className="rounded bg-muted px-1">chat_id</code>: chat pribadi (angka) atau grup
+                  (<code className="rounded bg-muted px-1">-100…</code>); bisa dilihat lewat{' '}
+                  <code className="rounded bg-muted px-1">/getUpdates</code>
+                </li>
+                <li>
+                  Tulis baris baru sebagai <code className="rounded bg-muted px-1">
+</code> (escape JSON),
+                  bukan enter biasa
+                </li>
+                <li>
+                  Batas Telegram ± 1 pesan/detik per chat, ± 20/menit per grup — naikkan
+                  “Jeda sebelum plat yang sama dicatat lagi” bila ramai
+                </li>
+                <li>
+                  <b>Token bot terlihat di URL</b> oleh admin di halaman ini; jangan bagikan dashboard
+                  ke non-admin, dan rotate token di @BotFather bila bocor
+                </li>
+              </ul>
+            </div>
+
+            <div className="rounded-md border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium">WhatsApp (GOWA / go-whatsapp-web-multidevice)</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => applyExample('whatsapp')}>
+                  Pakai template
+                </Button>
+              </div>
+              <ul className="list-disc pl-4 text-xs text-muted-foreground space-y-1">
+                <li>
+                  Target URL: <code className="rounded bg-muted px-1">http://&lt;host&gt;:&lt;port&gt;/send/message</code>
+                </li>
+                <li>
+                  Authentication Type: <b>Basic</b> (username/password sama dengan{' '}
+                  <code className="rounded bg-muted px-1">APP_BASIC_AUTH</code> GOWA)
+                </li>
+                <li>
+                  Nomor tujuan format <code className="rounded bg-muted px-1">628xxx@s.whatsapp.net</code>
+                </li>
+                <li>
+                  Untuk gateway di Docker/LAN, pastikan <code className="rounded bg-muted px-1">WEBHOOK_ALLOW_PRIVATE=true</code>{' '}
+                  di .env backend
+                </li>
+              </ul>
+            </div>
+
+            <p className="text-xs text-muted-foreground">
+              Variabel yang tersedia ada di tabel di bawah <b>Body Template</b>. Setelah diisi, tekan{' '}
+              <b>Test Action</b> untuk mencoba dengan plat contoh <code>TEST_PLATE_123</code>.
+            </p>
+          </CardContent>
+        )}
+      </Card>
+
       {/* Creation / Test Form */}
       <Card>
         <CardHeader>
