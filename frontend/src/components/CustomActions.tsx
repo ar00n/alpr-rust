@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
+import { useCameras } from '@/lib/cameras';
 import { useQueryClient } from '@tanstack/react-query';
 import { 
   Zap, Trash2, Pencil, AlertCircle, CheckCircle2, Play, Plus, Loader2,
@@ -32,6 +33,8 @@ export default function CustomActions() {
   const [method, setMethod] = useState('POST');
   const [delaySeconds, setDelaySeconds] = useState<number | ''>(''); // <-- Delay state
   const [kind, setKind] = useState<'webhook' | 'gate'>('webhook');
+  const [cameraId, setCameraId] = useState<string>('');
+  const { data: cameras } = useCameras();
   const [editingId, setEditingId] = useState<number | null>(null);
   const [authType, setAuthType] = useState('NONE');
   const [authToken, setAuthToken] = useState('');
@@ -79,6 +82,7 @@ export default function CustomActions() {
       url,
       method,
       kind,
+      camera_id: cameraId ? Number(cameraId) : null,
       delay_seconds: delaySeconds === '' ? 0 : Number(delaySeconds), // <-- Set delay
       auth_type: authType,
       auth_data: authData,
@@ -145,6 +149,7 @@ export default function CustomActions() {
       setApiKeyValue('');
       setApiKeyName('X-API-Key');
       setApiKeyPlacement('header');
+      setCameraId('');
     } catch (err: any) {
       const errorMessage = getErrorMessage(err);
       setError(errorMessage);
@@ -174,6 +179,11 @@ export default function CustomActions() {
     setHeadersStr(action.headers ? JSON.stringify(action.headers, null, 2) : '{}');
     setBodyTemplate(action.body_template ?? '');
     setKind(action.kind === 'gate' ? 'gate' : 'webhook');
+    setCameraId(
+      (action as { camera_id?: number | null }).camera_id
+        ? String((action as { camera_id?: number | null }).camera_id)
+        : '',
+    );
     // Kredensial tidak pernah ditampilkan -> biarkan kosong = pakai yang lama
     setAuthToken('');
     setAuthUsername('');
@@ -272,6 +282,25 @@ export default function CustomActions() {
               </div>
             </div>
 
+            <div className="space-y-2">
+              <Label>Berlaku untuk kamera</Label>
+              <select
+                value={cameraId}
+                onChange={e => setCameraId(e.target.value)}
+                className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm"
+              >
+                <option value="">Semua kamera</option>
+                {(cameras ?? []).map((cam: { id: number; name: string }) => (
+                  <option key={cam.id} value={String(cam.id)}>
+                    {cam.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground">
+                Pilih satu kamera bila action ini hanya untuk titik tersebut (mis. webhook
+                khusus kamera masuk).
+              </p>
+            </div>
             <div className="space-y-2">
               <Label>Target URL</Label>
               <Input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://api.example.com/webhook" required type="url" />
@@ -455,6 +484,7 @@ export default function CustomActions() {
                     setAuthPassword('');
                     setApiKeyValue('');
                     setKind('webhook');
+                    setCameraId('');
                   }}
                 >
                   Cancel
@@ -501,6 +531,18 @@ export default function CustomActions() {
                         >
                           {(action as { kind?: string }).kind === 'gate' ? 'gerbang' : 'webhook'}
                         </span>
+                        {(action as { camera_id?: number | null }).camera_id ? (
+                          <span className="text-xs px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 font-normal">
+                            {cameras?.find(
+                              (c: { id: number; name: string }) =>
+                                c.id === (action as { camera_id?: number | null }).camera_id,
+                            )?.name ?? `kamera ${(action as { camera_id?: number | null }).camera_id}`}
+                          </span>
+                        ) : (
+                          <span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground font-normal">
+                            semua kamera
+                          </span>
+                        )}
                         <span className="text-xs px-2 py-0.5 rounded bg-primary/10 text-primary font-mono font-normal">
                           {action.method}
                         </span>

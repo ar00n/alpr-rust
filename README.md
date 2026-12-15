@@ -66,6 +66,11 @@ Aksi HTTP (`Actions`) punya **jenis**:
 
 Keduanya saklar terpisah di Settings → Processing Engine. Aksi lama (tanpa `kind`) dianggap `gate`.
 
+**Per kamera:** setiap action punya pilihan **"Berlaku untuk kamera"** (semua kamera, atau satu
+kamera tertentu). Action dengan kamera terpilih hanya dipanggil untuk event dari kamera itu —
+jadi tiap titik bisa punya endpoint webhook yang berbeda. Kalau kamera dihapus, action kembali
+berlaku untuk semua kamera (`ON DELETE SET NULL`).
+
 Variabel yang bisa dipakai di **Body Template**: `${LICENCE_PLATE}`, `${CAMERA_ID}`,
 `${CAMERA_NAME}`, `${TIMESTAMP}` (RFC3339 UTC), `${CONFIDENCE}` (0–1, 2 desimal).
 Semua disisipkan dengan aman untuk JSON (tanda kutip di nama kamera di-escape).

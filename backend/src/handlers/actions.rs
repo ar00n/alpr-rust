@@ -76,9 +76,9 @@ pub async fn add_custom_action(
     let action_id: i64 = sqlx::query_scalar(
         r#"
         INSERT INTO custom_actions (
-            name, method, url, auth_type, auth_data, headers, body_template, delay_seconds, kind
+            name, method, url, auth_type, auth_data, headers, body_template, delay_seconds, kind, camera_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         "#,
     )
@@ -91,6 +91,7 @@ pub async fn add_custom_action(
     .bind(&payload.body_template)
     .bind(delay)
     .bind(&kind)
+    .bind(payload.camera_id)
     .fetch_one(&state.db)
     .await
     .map_err(|e| AppError::internal(e.to_string()))?;
@@ -105,6 +106,7 @@ pub async fn add_custom_action(
         body_template: payload.body_template,
         delay_seconds: Some(delay),
         kind,
+        camera_id: payload.camera_id,
     }))
 }
 
@@ -166,9 +168,10 @@ pub async fn get_custom_actions(
 ) -> Result<Json<Vec<CustomActionResponse>>, AppError> {
     let records: Vec<(
         i64, String, String, String, String, Option<String>, Option<String>, Option<i64>, String,
+        Option<i64>,
     )> = sqlx::query_as(
         r#"
-        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind
+        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id
         FROM custom_actions
         "#,
     )
@@ -178,7 +181,7 @@ pub async fn get_custom_actions(
 
     let actions: Vec<CustomActionResponse> = records
         .into_iter()
-        .map(|(id, name, method, url, auth_type, headers, body_template, delay_seconds, kind)| {
+        .map(|(id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id)| {
             CustomActionResponse {
                 id,
                 name,
@@ -189,6 +192,7 @@ pub async fn get_custom_actions(
                 body_template,
                 delay_seconds,
                 kind,
+                camera_id,
             }
         })
         .collect();
@@ -289,7 +293,7 @@ pub async fn update_custom_action(
         UPDATE custom_actions
         SET name = ?, method = ?, url = ?, auth_type = ?,
             auth_data = COALESCE(?, auth_data),
-            headers = ?, body_template = ?, delay_seconds = ?, kind = ?
+            headers = ?, body_template = ?, delay_seconds = ?, kind = ?, camera_id = ?
         WHERE id = ?
         RETURNING id, name, method, url, auth_type, headers
         "#,
@@ -303,6 +307,7 @@ pub async fn update_custom_action(
     .bind(&payload.body_template)
     .bind(delay)
     .bind(&kind)
+    .bind(payload.camera_id)
     .bind(id)
     .fetch_optional(&state.db)
     .await
@@ -321,5 +326,6 @@ pub async fn update_custom_action(
         body_template: payload.body_template,
         delay_seconds: Some(delay),
         kind,
+        camera_id: payload.camera_id,
     }))
 }

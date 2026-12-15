@@ -27,9 +27,11 @@ pub async fn trigger_by_kind(
         SELECT name, method, url, auth_type, auth_data, headers, body_template, delay_seconds
         FROM custom_actions
         WHERE kind = ?
+          AND (camera_id IS NULL OR camera_id = ?)
         "#,
     )
     .bind(kind)
+    .bind(camera_id)
     .fetch_all(conn)
     .await
     .map_err(|e| AppError::internal(e.to_string()))?;
@@ -108,6 +110,7 @@ pub async fn trigger_by_kind(
             body_template: body_template,
             delay_seconds: delay_seconds,
             kind: Some(kind.to_string()),
+            camera_id: None,
         });
     }
 

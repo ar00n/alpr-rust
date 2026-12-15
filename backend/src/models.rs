@@ -305,6 +305,9 @@ pub struct CreateCustomAction {
     /// Kosong = "gate" (perilaku lama).
     #[serde(default)]
     pub kind: Option<String>,
+    /// Batasi ke satu kamera (per titik). Kosong = semua kamera.
+    #[serde(default)]
+    pub camera_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -320,6 +323,8 @@ pub struct CustomActionResponse {
     pub delay_seconds: Option<i64>,
     /// "gate" atau "webhook"
     pub kind: String,
+    /// Kamera yang memicu action ini (None = semua kamera).
+    pub camera_id: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
