@@ -127,9 +127,11 @@ export default function DisplayKeySettings() {
               onChange={(e) => saveConfig.mutate({ show_roi: e.target.checked })}
             />
             <span>
-              <span className="font-medium">Tampilkan kotak ROI</span>
+              <span className="font-medium">Tampilkan kotak area di layar kios</span>
               <span className="block text-xs text-muted-foreground">
-                Garis putus-putus area analisis di atas video (tidak berguna saat zoom aktif).
+                Garis putus-putus ROI (hijau) dan area dikecualikan (merah) di atas video.
+                Ini hanya tampilan — aturan ROI & pengecualian tetap aktif walau kotak
+                disembunyikan. Untuk Live View, pakai tombol “Sembunyikan area” di tab Live View.
               </span>
             </span>
           </label>

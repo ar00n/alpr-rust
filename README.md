@@ -50,6 +50,10 @@ manusia → dataset latih.
   bentuk digambar sebagai **satu siluet merah gabungan** bertanda “abaikan” (bentuk yang
   berpotongan tidak menampilkan garis dalam); di editor tetap per bentuk agar bisa
   dihapus satu per satu. Perubahan berlaku setelah stream kamera restart (±1–2 detik).
+  Kotak ROI & area dikecualikan bisa **disembunyikan tanpa mematikan fungsinya**:
+  Live View → tombol **Sembunyikan/Tampilkan area** (tersimpan per browser);
+  layar kios → Settings → Layar Kios → “Tampilkan kotak area di layar kios”
+  (atau `?roi=0/1` di URL).
 
 ### Layar kios `/display`
 - Halaman layar penuh: stream semua kamera + 3 plat terakhir per kamera
