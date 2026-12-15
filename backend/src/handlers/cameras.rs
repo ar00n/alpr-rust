@@ -33,6 +33,13 @@ fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
             ));
         }
     }
+    if let Some(zones) = payload.exclude_zones.as_deref().filter(|z| !z.trim().is_empty()) {
+        if crate::models::Roi::parse_list(zones).is_empty() {
+            return Err(AppError::bad_request(
+                "Area dikecualikan harus 'x1,y1,x2,y2' persen, dipisah ';'",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -98,7 +105,7 @@ pub async fn list_cameras(
     Extension(user): Extension<User>,
 ) -> Result<Json<Vec<CameraResponse>>, AppError> {
     let cameras = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
     )
     .fetch_all(&state.db)
     .await
@@ -171,9 +178,9 @@ pub async fn create_camera(
 
     let camera = sqlx::query_as::<_, Camera>(
         r#"
-        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom
+        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, exclude_zones, rtsp_auth_enc, display_zoom)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, rtsp_auth_enc, display_zoom
         "#,
     )
     .bind(payload.name.trim())
@@ -181,6 +188,7 @@ pub async fn create_camera(
     .bind(payload.fps as i64)
     .bind(payload.enabled)
     .bind(&payload.roi)
+    .bind(&payload.exclude_zones)
     .bind(&auth_enc)
     .bind(payload.display_zoom)
     .fetch_one(&state.db)
@@ -220,7 +228,7 @@ pub async fn update_camera(
 
     // Kredensial lama dipakai bila form tidak mengirim ulang (mis. hanya ubah ROI).
     let existing: Option<Camera> = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom FROM cameras WHERE id = ?",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, rtsp_auth_enc, display_zoom FROM cameras WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -265,9 +273,9 @@ pub async fn update_camera(
     let camera = sqlx::query_as::<_, Camera>(
         r#"
         UPDATE cameras
-        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, rtsp_auth_enc = ?, display_zoom = ?
+        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, exclude_zones = ?, rtsp_auth_enc = ?, display_zoom = ?
         WHERE id = ?
-        RETURNING id, name, rtsp_url, fps, enabled, roi, rtsp_auth_enc, display_zoom
+        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, rtsp_auth_enc, display_zoom
         "#,
     )
     .bind(payload.name.trim())
@@ -275,6 +283,7 @@ pub async fn update_camera(
     .bind(payload.fps as i64)
     .bind(payload.enabled)
     .bind(&payload.roi)
+    .bind(&payload.exclude_zones)
     .bind(&auth_enc)
     .bind(payload.display_zoom)
     .bind(id)

@@ -27,6 +27,14 @@ fn roi_of(camera: &Camera) -> Option<Roi> {
     camera.roi.as_deref().and_then(Roi::parse)
 }
 
+fn excludes_of(camera: &Camera) -> Vec<Roi> {
+    camera
+        .exclude_zones
+        .as_deref()
+        .map(Roi::parse_list)
+        .unwrap_or_default()
+}
+
 pub struct CameraHandle {
     config_tx: watch::Sender<CameraConfig>,
     jpeg_tx: broadcast::Sender<Option<axum::body::Bytes>>,
@@ -56,7 +64,7 @@ struct BackoffState {
 
 pub struct CameraSupervisor {
     handles: RwLock<HashMap<i64, CameraHandle>>,
-    frame_tx: mpsc::Sender<(i64, Option<Roi>, VideoFrame)>,
+    frame_tx: mpsc::Sender<(i64, Option<Roi>, Vec<Roi>, VideoFrame)>,
     shutdown_tx: broadcast::Sender<()>,
     /// Untuk mendekripsi kredensial RTSP milik kamera.
     encryption_key: Vec<u8>,
@@ -65,7 +73,7 @@ pub struct CameraSupervisor {
 
 impl CameraSupervisor {
     pub fn new(
-        frame_tx: mpsc::Sender<(i64, Option<Roi>, VideoFrame)>,
+        frame_tx: mpsc::Sender<(i64, Option<Roi>, Vec<Roi>, VideoFrame)>,
         shutdown_tx: broadcast::Sender<()>,
         encryption_key: Vec<u8>,
     ) -> Self {
@@ -94,6 +102,7 @@ impl CameraSupervisor {
             rtsp_url: crate::camera_auth::build_url(camera, &self.encryption_key),
             fps: camera.fps.max(1) as u32,
             roi: roi_of(camera),
+            excludes: excludes_of(camera),
         });
         let (jpeg_tx, _) = broadcast::channel::<Option<axum::body::Bytes>>(8);
 
@@ -142,6 +151,7 @@ impl CameraSupervisor {
                     rtsp_url: crate::camera_auth::build_url(camera, &self.encryption_key),
                     fps: camera.fps.max(1) as u32,
                     roi: roi_of(camera),
+                    excludes: excludes_of(camera),
                 })
                 .is_ok(),
             None => false,

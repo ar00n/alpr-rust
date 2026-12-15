@@ -58,6 +58,8 @@ pub struct Camera {
     pub enabled: bool,
     /// Area analisis "x1,y1,x2,y2" persen (0-100). None = seluruh frame.
     pub roi: Option<String>,
+    /// Area yang diabaikan (dihitamkan sebelum deteksi): "x1,y1,x2,y2;..." persen.
+    pub exclude_zones: Option<String>,
     /// Kredensial RTSP terenkripsi (JSON {"username","password"}). Tidak dikirim ke klien.
     #[serde(skip)]
     pub rtsp_auth_enc: Option<String>,
@@ -106,6 +108,11 @@ impl Roi {
         }
     }
 
+    /// Parse daftar area dipisah ';' ("x1,y1,x2,y2;x1,y1,x2,y2"). Entri tidak valid diabaikan.
+    pub fn parse_list(spec: &str) -> Vec<Roi> {
+        spec.split(';').filter_map(Roi::parse).collect()
+    }
+
     /// Kotak piksel (x, y, w, h) di dalam frame.
     pub fn to_pixels(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
         let x = (self.x1 * width as f32).round().max(0.0) as u32;
@@ -113,6 +120,24 @@ impl Roi {
         let x2 = (self.x2 * width as f32).round().min(width as f32) as u32;
         let y2 = (self.y2 * height as f32).round().min(height as f32) as u32;
         (x, y, x2.saturating_sub(x), y2.saturating_sub(y))
+    }
+}
+
+/// Hitamkan area yang dikecualikan pada buffer RGB (3 byte/piksel) sebelum deteksi.
+/// Zone dalam koordinat frame penuh (fraksi 0..1).
+pub fn mask_excludes(rgb: &mut [u8], width: u32, height: u32, excludes: &[Roi]) {
+    for zone in excludes {
+        let (x, y, w, h) = zone.to_pixels(width, height);
+        if w == 0 || h == 0 {
+            continue;
+        }
+        for row in y..y.saturating_add(h).min(height) {
+            let start = ((row * width + x) * 3) as usize;
+            let end = start + (w * 3) as usize;
+            if end <= rgb.len() {
+                rgb[start..end].fill(0);
+            }
+        }
     }
 }
 
@@ -139,6 +164,9 @@ pub struct CameraPayload {
     /// "x1,y1,x2,y2" persen. Kosong/null = seluruh frame.
     #[serde(default)]
     pub roi: Option<String>,
+    /// Area yang diabaikan: "x1,y1,x2,y2;x1,y1,x2,y2" persen. Kosong/null = tidak ada.
+    #[serde(default)]
+    pub exclude_zones: Option<String>,
     /// Kredensial RTSP (dienkripsi sebelum disimpan). Kosong = tanpa kredensial.
     #[serde(default)]
     pub username: Option<String>,
@@ -159,6 +187,7 @@ pub struct CameraConfig {
     pub rtsp_url: String,
     pub fps: u32,
     pub roi: Option<Roi>,
+    pub excludes: Vec<Roi>,
 }
 
 fn default_true() -> bool {
@@ -335,7 +364,28 @@ pub struct TestActionResponse {
 
 #[cfg(test)]
 mod roi_tests {
-    use super::Roi;
+    use super::{mask_excludes, Roi};
+
+    #[test]
+    fn parse_exclude_list() {
+        let list = Roi::parse_list("10,20,30,40; 50,60,70,80 ;salah;");
+        assert_eq!(list.len(), 2);
+        assert!((list[1].x1 - 0.5).abs() < 1e-6);
+        assert!(Roi::parse_list("").is_empty());
+    }
+
+    #[test]
+    fn mask_fills_excluded_area_only() {
+        // 4x2 piksel, RGB
+        let mut rgb = vec![200u8; 4 * 2 * 3];
+        let zone = Roi::parse("50,0,100,50").unwrap(); // 2 kolom kanan, baris atas
+        mask_excludes(&mut rgb, 4, 2, &[zone]);
+        assert_eq!(&rgb[0..3], &[200, 200, 200]); // (0,0) tidak kena
+        let idx = 2 * 3; // (2,0) kena
+        assert_eq!(&rgb[idx..idx + 3], &[0, 0, 0]);
+        let idx_row1 = (4 * 3) + 2 * 3; // (2,1) baris bawah tidak kena
+        assert_eq!(&rgb[idx_row1..idx_row1 + 3], &[200, 200, 200]);
+    }
 
     #[test]
     fn parses_percent_roi() {

@@ -136,7 +136,7 @@ function DisplayTile({
         )}
         {/* ROI opsional: aktifkan dengan /display?roi=1 (default disembunyikan) */}
         {showRoi && !zoom && status === 'connected' && camera.roi && (
-          <RoiOverlay roi={camera.roi} />
+          <RoiOverlay roi={camera.roi} excludeZones={camera.exclude_zones} />
         )}
         {zoom && camera.roi && status === 'connected' && (
           <span className="pointer-events-none absolute bottom-2.5 right-2.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">

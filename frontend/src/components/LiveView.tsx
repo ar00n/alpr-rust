@@ -105,7 +105,7 @@ function CameraTile({
           )}
 
           {status === 'connected' && camera.roi && (
-            <RoiOverlay roi={camera.roi} />
+            <RoiOverlay roi={camera.roi} excludeZones={camera.exclude_zones} />
           )}
 
           {status === 'connected' && (

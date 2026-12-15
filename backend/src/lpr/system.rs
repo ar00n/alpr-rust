@@ -10,7 +10,12 @@ use crate::lpr::services::{db, gate, snapshot};
 use crate::models::{PlateEvent, PlateRead, VideoFrame};
 
 pub fn start_lpr_system(
-    mut frame_rx: mpsc::Receiver<(i64, Option<crate::models::Roi>, VideoFrame)>,
+    mut frame_rx: mpsc::Receiver<(
+        i64,
+        Option<crate::models::Roi>,
+        Vec<crate::models::Roi>,
+        VideoFrame,
+    )>,
     plate_tx: broadcast::Sender<PlateRead>,
     db_pool: Pool<Sqlite>,
     encryption_key: Vec<u8>,
@@ -100,7 +105,7 @@ pub fn start_lpr_system(
                 }
             });
 
-            let Some((camera_id, roi, frame)) = next else {
+            let Some((camera_id, roi, excludes, frame)) = next else {
                 break;
             };
 
@@ -112,31 +117,29 @@ pub fn start_lpr_system(
             };
 
             let started = std::time::Instant::now();
+            // Salin RGB lalu hitamkan area yang dikecualikan (jendela, rangka atap, dll)
+            // sebelum deteksi — kedua engine melihat gambar yang sama.
+            let mut rgb = map.as_slice().to_vec();
+            drop(map);
+            crate::models::mask_excludes(&mut rgb, frame.width, frame.height, &excludes);
+
             let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> =
                 match &mut engine {
                 Engine::Local(pipeline) => {
                     let out = pipeline
-                        .recognize_plate_from_rgb(
-                            map.as_slice(),
-                            frame.width,
-                            frame.height,
-                            roi,
-                        )
+                        .recognize_plate_from_rgb(&rgb, frame.width, frame.height, roi)
                         .map_err(|e| e.to_string());
-                    // Lepas buffer sebelum frame dikirim lewat channel
-                    drop(map);
                     out
                 }
                 Engine::Fast(client) => {
                     if tile_grid <= 1 {
                         let encoded = crate::lpr::fastalpr::frame_to_jpeg(
-                            map.as_slice(),
+                            &rgb,
                             frame.width,
                             frame.height,
                             roi,
                             90,
                         );
-                        drop(map); // lepas buffer sebelum menunggu HTTP
 
                         match encoded {
                             Some((jpeg, offset)) => rt.block_on(client.detect(jpeg, offset)),
@@ -144,7 +147,7 @@ pub fn start_lpr_system(
                         }
                     } else {
                         let tiles = crate::lpr::fastalpr::tile_jpegs(
-                            map.as_slice(),
+                            &rgb,
                             frame.width,
                             frame.height,
                             roi,
@@ -152,7 +155,6 @@ pub fn start_lpr_system(
                             tile_grid,
                             tile_overlap,
                         );
-                        drop(map);
 
                         let mut merged: std::collections::HashMap<String, PlateCandidate> =
                             std::collections::HashMap::new();

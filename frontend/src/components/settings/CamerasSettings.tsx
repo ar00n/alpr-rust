@@ -9,9 +9,18 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { camerasApi, cameraKeys, useCameras, type Camera as CameraModel } from '@/lib/cameras';
 import RoiPicker from './RoiPicker';
+import ExcludeZonesPicker from './ExcludeZonesPicker';
 import { getErrorMessage } from '@/src/main';
 
-const emptyForm = { name: '', rtsp_url: '', fps: 1, enabled: true, roi: '', display_zoom: false };
+const emptyForm = {
+  name: '',
+  rtsp_url: '',
+  fps: 1,
+  enabled: true,
+  roi: '',
+  exclude_zones: '',
+  display_zoom: false,
+};
 
 const ROI_PRESETS: { label: string; value: string }[] = [
   { label: 'Penuh', value: '' },
@@ -63,6 +72,7 @@ export default function CamerasSettings() {
       fps: camera.fps,
       enabled: camera.enabled,
       roi: camera.roi ?? '',
+      exclude_zones: camera.exclude_zones ?? '',
       display_zoom: Boolean(camera.display_zoom),
     });
     setError(null);
@@ -252,6 +262,36 @@ export default function CamerasSettings() {
                 minimal ±25 px tinggi.
               </li>
               <li>Kosongkan (tombol “Reset (penuh)”) untuk menganalisis seluruh frame.</li>
+            </ul>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="camExclude">Area dikecualikan — bagian yang tidak perlu dipindai</Label>
+            {editingId !== null && (
+              <ExcludeZonesPicker
+                cameraId={editingId}
+                value={form.exclude_zones}
+                onChange={(exclude_zones) => setForm({ ...form, exclude_zones })}
+              />
+            )}
+            <Input
+              id="camExclude"
+              value={form.exclude_zones}
+              placeholder="kosong = tidak ada · format: kiri,atas,kanan,bawah dipisah ; mis. 10,5,35,30;40,4,60,18"
+              autoComplete="off"
+              onChange={(e) => setForm({ ...form, exclude_zones: e.target.value })}
+            />
+            <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+              <li>
+                Bagian di dalam kotak merah <b>dihitamkan sebelum deteksi</b> — jendela, rangka
+                atap, spanduk, atau bayangan yang sering memicu deteksi palsu.
+              </li>
+              <li>
+                Bisa banyak kotak (pisahkan dengan <code>;</code>), dan kotak boleh berada di luar
+                ROI. Kalau ROI juga diisi, ROI tetap yang menentukan area yang dianalisis; area
+                dikecualikan mengurangi bagian di dalamnya.
+              </li>
+              <li>Disarankan menyisakan ruang 1–2% di tepi plat agar plat tidak ikut terpotong.</li>
             </ul>
           </div>
 

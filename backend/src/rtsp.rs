@@ -64,7 +64,7 @@ fn reconnect_delay(attempt: u32) -> Duration {
 pub async fn start_rtsp_ingest(
     camera_id: i64,
     jpeg_tx: broadcast::Sender<Option<axum::body::Bytes>>,
-    frame_tx: mpsc::Sender<(i64, Option<Roi>, VideoFrame)>,
+    frame_tx: mpsc::Sender<(i64, Option<Roi>, Vec<Roi>, VideoFrame)>,
     mut config_rx: watch::Receiver<CameraConfig>,
     mut shutdown_rx: broadcast::Receiver<()>,
     last_frame: Arc<AtomicU64>,
@@ -149,6 +149,8 @@ pub async fn start_rtsp_ingest(
         let fps_rust = current_fps.clone();
         let frame_tx_clone = frame_tx.clone();
         let roi = config_rx.borrow().roi;
+        let excludes = config_rx.borrow().excludes.clone();
+        let excludes_cb = excludes.clone();
         let last_frame_cb = last_frame.clone();
 
         let mut cached_caps: Option<(gstreamer::Caps, u32, u32)> = None;
@@ -216,7 +218,10 @@ pub async fn start_rtsp_ingest(
 
                     // Antrean penuh = detektor masih sibuk. Frame dibuang, bukan menumpuk:
                     // frame terbaru selalu lebih berguna untuk plat yang bergerak.
-                    if frame_tx_clone.try_send((camera_id, roi, frame)).is_err() {
+                    if frame_tx_clone
+                        .try_send((camera_id, roi, excludes_cb.clone(), frame))
+                        .is_err()
+                    {
                         crate::metrics::on_drop(camera_id);
                     }
 
@@ -280,8 +285,11 @@ pub async fn start_rtsp_ingest(
                         current_fps.store(config.fps, Ordering::Relaxed);
                     }
 
-                    if config.roi != roi {
-                        tracing::info!("[CAM {}] ROI berubah, restart pipeline", camera_id);
+                    if config.roi != roi || config.excludes != excludes {
+                        tracing::info!(
+                            "[CAM {}] ROI / area dikecualikan berubah, restart pipeline",
+                            camera_id
+                        );
                         break;
                     }
                 }
