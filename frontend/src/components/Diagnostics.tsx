@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Activity, RefreshCw, Server, HardDrive, Cpu, Camera } from 'lucide-react';
+import { AlertTriangle, Activity, RefreshCw, Server, HardDrive, Cpu, Camera, ChevronDown } from 'lucide-react';
 
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -77,9 +78,38 @@ const STATUS_STYLE: Record<string, string> = {
   healthy: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   degraded: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
   offline: 'bg-red-500/15 text-red-600 dark:text-red-400',
-  disabled: 'bg-slate-500/15 text-slate-500',
+  disabled: 'bg-muted text-muted-foreground',
   starting: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
 };
+
+const STATUS_LABEL: Record<string, string> = {
+  healthy: 'Sehat',
+  degraded: 'Terganggu',
+  offline: 'Terputus',
+  disabled: 'Nonaktif',
+  starting: 'Memulai',
+};
+
+const FUNNEL_FRAME: { key: string; label: string }[] = [
+  { key: 'frames_received', label: 'Frame diterima' },
+  { key: 'frames_submitted', label: 'Masuk inferensi' },
+  { key: 'frames_dropped', label: 'Dibuang (antrean penuh)' },
+  { key: 'frames_processed', label: 'Selesai diproses' },
+];
+
+const FUNNEL_PLATE: { key: string; label: string }[] = [
+  { key: 'plate_candidates', label: 'Kandidat plat' },
+  { key: 'ocr_attempted', label: 'OCR dicoba' },
+  { key: 'ocr_successful', label: 'OCR berhasil' },
+  { key: 'ocr_confidence_rejected', label: 'Ditolak (confidence rendah)' },
+  { key: 'normalization_rejected', label: 'Ditolak (bukan pola plat RI)' },
+  { key: 'normalized_ok', label: 'Lolos normalisasi' },
+  { key: 'voting_pending', label: 'Menunggu voting' },
+  { key: 'voting_confirmed', label: 'Voting terkonfirmasi' },
+  { key: 'duplicate_suppressed', label: 'Duplikat ditekan' },
+  { key: 'events_persisted', label: 'Tersimpan ke DB' },
+  { key: 'events_failed', label: 'Gagal disimpan' },
+];
 
 function fmtMb(mb: number | null | undefined): string {
   if (mb === null || mb === undefined) return '—';
@@ -107,6 +137,27 @@ function fmtUptime(secs: number): string {
   return [d ? `${d}h` : null, h ? `${h}j` : null, `${m}m`].filter(Boolean).join(' ');
 }
 
+function pct(part: number, total: number): string {
+  if (!total || total <= 0) return '—';
+  const v = (part / total) * 100;
+  if (v === 0) return '0%';
+  if (v < 0.1) return '<0,1%';
+  return `${v.toFixed(v < 10 ? 1 : 0).replace('.', ',')}%`;
+}
+
+function StatusBadge({ status }: { status: string }) {
+  return (
+    <Badge
+      variant="outline"
+      className={`border-transparent text-xs font-medium ${
+        STATUS_STYLE[status] ?? 'bg-muted text-muted-foreground'
+      }`}
+    >
+      {STATUS_LABEL[status] ?? status}
+    </Badge>
+  );
+}
+
 function StatCard({
   icon,
   label,
@@ -130,53 +181,46 @@ function StatCard({
   );
 }
 
-const FUNNEL_ROWS: { key: string; label: string; level: 'frame' | 'plate' }[] = [
-  { key: 'frames_received', label: 'Frame diterima', level: 'frame' },
-  { key: 'frames_submitted', label: 'Frame masuk inferensi', level: 'frame' },
-  { key: 'frames_dropped', label: 'Frame dibuang (antrean penuh)', level: 'frame' },
-  { key: 'frames_processed', label: 'Frame selesai diproses', level: 'frame' },
-  { key: 'plate_candidates', label: 'Kandidat plat', level: 'plate' },
-  { key: 'ocr_attempted', label: 'OCR dicoba', level: 'plate' },
-  { key: 'ocr_successful', label: 'OCR berhasil', level: 'plate' },
-  { key: 'ocr_confidence_rejected', label: 'Ditolak (confidence)', level: 'plate' },
-  { key: 'normalization_rejected', label: 'Ditolak (format plat)', level: 'plate' },
-  { key: 'normalized_ok', label: 'Lolos normalisasi (plat valid)', level: 'plate' },
-  { key: 'voting_pending', label: 'Menunggu voting', level: 'plate' },
-  { key: 'voting_confirmed', label: 'Voting terkonfirmasi', level: 'plate' },
-  { key: 'duplicate_suppressed', label: 'Duplikat ditekan', level: 'plate' },
-  { key: 'events_persisted', label: 'Tersimpan ke DB', level: 'plate' },
-  { key: 'events_failed', label: 'Gagal disimpan', level: 'plate' },
-];
+function Field({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div>
+      <p className="text-[11px] text-muted-foreground">{label}</p>
+      <p className="font-mono text-xs">{value}</p>
+    </div>
+  );
+}
 
 export default function Diagnostics() {
+  const [showFunnel, setShowFunnel] = useState(false);
   const { data, isFetching, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['diagnostics'],
     queryFn: () => AXIOS_INSTANCE.get<DiagnosticsResponse>('/api/diagnostics').then((r) => r.data),
     refetchInterval: 3000,
   });
 
-  const funnelMax = Math.max(1, ...Object.values(data?.funnel ?? { frames_received: 1 }));
+  const funnel = data?.funnel ?? {};
+  const framesProcessed = funnel.frames_processed ?? 0;
+  const candidates = funnel.plate_candidates ?? 0;
+  const persisted = funnel.events_persisted ?? 0;
 
   return (
     <div className="space-y-6">
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
           <div>
-            <CardTitle className="flex items-center gap-2">
-              <Activity size={18} />
-              System Health
-              <Badge className={STATUS_STYLE[data?.status === 'ok' ? 'healthy' : 'degraded']}>
-                {data?.status ?? '…'}
-              </Badge>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Activity className="w-4 h-4 text-primary" />
+              Kesehatan Sistem
+              <StatusBadge status={data?.status === 'ok' ? 'healthy' : 'degraded'} />
             </CardTitle>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Uptime {data ? fmtUptime(data.uptime_secs) : '—'} · diperbarui{' '}
-              {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : '—'}
-            </p>
+            <CardDescription className="mt-1">
+              Aktif {data ? fmtUptime(data.uptime_secs) : '—'} · diperbarui{' '}
+              {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString('id-ID') : '—'}
+            </CardDescription>
           </div>
           <Button variant="outline" size="sm" className="gap-2" onClick={() => refetch()}>
             <RefreshCw size={14} className={isFetching ? 'animate-spin' : ''} />
-            Refresh
+            Muat ulang
           </Button>
         </CardHeader>
         <CardContent className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -202,7 +246,7 @@ export default function Diagnostics() {
           />
           <StatCard
             icon={<Camera size={14} />}
-            label="Storage"
+            label="Penyimpanan"
             value={data ? fmtBytes(data.storage.db_bytes) : '—'}
             hint={
               data
@@ -213,98 +257,163 @@ export default function Diagnostics() {
         </CardContent>
       </Card>
 
+      <div className="space-y-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-medium">
+            <Camera className="w-4 h-4 text-primary" />
+            Kamera
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Kondisi tiap titik kamera: fps, keterlambatan, dan error terakhir.
+          </p>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          {(data?.cameras ?? []).map((camera) => {
+            const m = data?.per_camera[String(camera.id)];
+            return (
+              <Card key={camera.id}>
+                <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-3">
+                  <CardTitle className="text-sm font-medium">{camera.name}</CardTitle>
+                  <StatusBadge status={camera.status} />
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+                    <Field
+                      label="Resolusi"
+                      value={m && m.frame_width ? `${m.frame_width}×${m.frame_height}` : '—'}
+                    />
+                    <Field
+                      label="FPS (set / nyata / inferensi)"
+                      value={m ? `${m.fps_configured} / ${m.fps_actual} / ${m.fps_inference}` : '—'}
+                    />
+                    <Field
+                      label="Frame masuk"
+                      value={m ? `${m.frames_processed} / ${m.frames_in}` : '—'}
+                    />
+                    <Field
+                      label="Drop"
+                      value={
+                        <>
+                          {camera.drop_pct}%{' '}
+                          <span className="font-sans text-muted-foreground">
+                            ({m?.frames_dropped ?? 0}/{m?.frames_in ?? 0})
+                          </span>
+                        </>
+                      }
+                    />
+                    <Field
+                      label="Latency (rata / p95)"
+                      value={m ? `${m.latency_ms.avg} / ${m.latency_ms.p95} ms` : '—'}
+                    />
+                    <Field
+                      label="Antrean (rata / p95)"
+                      value={m ? `${m.queue_latency_ms.avg} / ${m.queue_latency_ms.p95} ms` : '—'}
+                    />
+                    <Field label="Frame terakhir" value={fmtAgo(m?.last_frame_at ?? null)} />
+                    <Field label="Plat terakhir" value={fmtAgo(m?.last_plate_at ?? null)} />
+                    <Field label="Reconnect" value={camera.reconnects} />
+                  </div>
+                  {m?.last_error && (
+                    <p className="truncate text-xs text-destructive" title={m.last_error.message}>
+                      Error terakhir: {m.last_error.message}
+                    </p>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })}
+          {(data?.cameras.length ?? 0) === 0 && (
+            <p className="text-sm text-muted-foreground">Belum ada kamera berjalan.</p>
+          )}
+        </div>
+      </div>
+
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Camera size={16} /> Kamera
+        <CardHeader
+          className="cursor-pointer select-none"
+          onClick={() => setShowFunnel(!showFunnel)}
+        >
+          <CardTitle className="flex items-center gap-2 text-base font-medium">
+            <Activity className="w-4 h-4 text-primary" />
+            Alur Deteksi
+            <span className="text-xs font-normal text-muted-foreground">
+              dari frame kamera sampai plat tersimpan (sejak restart)
+            </span>
+            <ChevronDown
+              className={`ml-auto w-4 h-4 text-muted-foreground transition-transform ${
+                showFunnel ? 'rotate-180' : ''
+              }`}
+            />
           </CardTitle>
         </CardHeader>
-        <CardContent className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Kamera</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Resolusi</TableHead>
-                <TableHead>FPS (set / nyata / inferensi)</TableHead>
-                <TableHead>Drop</TableHead>
-                <TableHead>Latency avg / p95</TableHead>
-                <TableHead>Queue avg / p95</TableHead>
-                <TableHead>Frame terakhir</TableHead>
-                <TableHead>Plat terakhir</TableHead>
-                <TableHead>Reconnect</TableHead>
-                <TableHead>Error terakhir</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(data?.cameras ?? []).map((camera) => {
-                const metrics = data?.per_camera[String(camera.id)];
-                return (
-                  <TableRow key={camera.id}>
-                    <TableCell className="font-medium">{camera.name}</TableCell>
-                    <TableCell>
-                      <span
-                        className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                          STATUS_STYLE[camera.status] ?? ''
-                        }`}
-                      >
-                        {camera.status}
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Frame diproses</p>
+              <p className="mt-1 text-2xl font-semibold">{framesProcessed}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Kandidat plat</p>
+              <p className="mt-1 text-2xl font-semibold">{candidates}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {pct(candidates, framesProcessed)} dari frame
+              </p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Plat tersimpan</p>
+              <p className="mt-1 text-2xl font-semibold">{persisted}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {pct(persisted, candidates)} dari kandidat
+              </p>
+            </div>
+          </div>
+
+          {showFunnel && (
+            <div className="grid gap-6 md:grid-cols-2">
+              <div>
+                <p className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                  Tahap frame
+                </p>
+                <div className="space-y-2">
+                  {FUNNEL_FRAME.map((row) => (
+                    <div key={row.key} className="flex items-baseline gap-3 text-xs">
+                      <span className="flex-1 text-muted-foreground">{row.label}</span>
+                      <span className="font-mono">{funnel[row.key] ?? 0}</span>
+                      <span className="w-12 text-right font-mono text-muted-foreground">
+                        {pct(funnel[row.key] ?? 0, funnel.frames_received ?? 0)}
                       </span>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {metrics && metrics.frame_width
-                        ? `${metrics.frame_width}×${metrics.frame_height}`
-                        : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {metrics
-                        ? `${metrics.fps_configured} / ${metrics.fps_actual} / ${metrics.fps_inference}`
-                        : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {camera.drop_pct}%
-                      <span className="ml-1 text-muted-foreground">
-                        ({metrics?.frames_dropped ?? 0}/{metrics?.frames_in ?? 0})
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                  Tahap plat
+                </p>
+                <div className="space-y-2">
+                  {FUNNEL_PLATE.map((row) => (
+                    <div key={row.key} className="flex items-baseline gap-3 text-xs">
+                      <span className="flex-1 text-muted-foreground">{row.label}</span>
+                      <span className="font-mono">{funnel[row.key] ?? 0}</span>
+                      <span className="w-12 text-right font-mono text-muted-foreground">
+                        {pct(funnel[row.key] ?? 0, candidates)}
                       </span>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {metrics ? `${metrics.latency_ms.avg} / ${metrics.latency_ms.p95} ms` : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {metrics
-                        ? `${metrics.queue_latency_ms.avg} / ${metrics.queue_latency_ms.p95} ms`
-                        : '—'}
-                    </TableCell>
-                    <TableCell className="text-xs">{fmtAgo(metrics?.last_frame_at ?? null)}</TableCell>
-                    <TableCell className="text-xs">{fmtAgo(metrics?.last_plate_at ?? null)}</TableCell>
-                    <TableCell className="font-mono text-xs">{camera.reconnects}</TableCell>
-                    <TableCell
-                      className="max-w-[220px] truncate text-xs text-destructive"
-                      title={metrics?.last_error?.message}
-                    >
-                      {metrics?.last_error ? metrics.last_error.message : '—'}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-              {(data?.cameras.length ?? 0) === 0 && (
-                <TableRow>
-                  <TableCell colSpan={11} className="h-20 text-center text-muted-foreground">
-                    Belum ada kamera berjalan.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <AlertTriangle size={16} /> Penolakan Terakhir
+          <CardTitle className="flex items-center gap-2 text-base font-medium">
+            <AlertTriangle className="w-4 h-4 text-primary" />
+            Penolakan Terakhir
             <span className="text-xs font-normal text-muted-foreground">
-              (50 terakhir — apa yang dibaca OCR dan kenapa ditolak)
+              50 terakhir — apa yang dibaca OCR dan kenapa ditolak
             </span>
           </CardTitle>
         </CardHeader>
@@ -332,15 +441,16 @@ export default function Diagnostics() {
                     {(r.confidence * 100).toFixed(0)}%
                   </TableCell>
                   <TableCell className="text-xs">
-                    {r.reason === 'format' ? (
-                      <span className="text-amber-600 dark:text-amber-400">
-                        bukan pola plat RI
-                      </span>
-                    ) : (
-                      <span className="text-red-600 dark:text-red-400">
-                        di bawah min_confidence
-                      </span>
-                    )}
+                    <Badge
+                      variant="outline"
+                      className={`border-transparent ${
+                        r.reason === 'format'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : 'bg-red-500/15 text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {r.reason === 'format' ? 'bukan pola plat RI' : 'confidence rendah'}
+                    </Badge>
                   </TableCell>
                 </TableRow>
               ))}
@@ -353,49 +463,6 @@ export default function Diagnostics() {
               )}
             </TableBody>
           </Table>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <AlertTriangle size={16} /> Detection Funnel
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-1.5">
-          {FUNNEL_ROWS.map((row) => {
-            const value = data?.funnel[row.key] ?? 0;
-            const width = Math.max(1, Math.round((value / funnelMax) * 100));
-            return (
-              <div key={row.key} className="flex items-center gap-3">
-                <span className="w-56 shrink-0 text-xs text-muted-foreground">
-                  <span
-                    className={`mr-1.5 rounded px-1 text-[10px] ${
-                      row.level === 'frame'
-                        ? 'bg-slate-500/15 text-slate-500'
-                        : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                    }`}
-                  >
-                    {row.level}
-                  </span>
-                  {row.label}
-                </span>
-                <div className="h-3 flex-1 overflow-hidden rounded bg-muted">
-                  <div
-                    className={`h-full ${
-                      row.key === 'frames_dropped' || row.key === 'events_failed'
-                        ? 'bg-red-400'
-                        : row.level === 'frame'
-                          ? 'bg-slate-400'
-                          : 'bg-sky-400'
-                    }`}
-                    style={{ width: `${width}%` }}
-                  />
-                </div>
-                <span className="w-14 text-right font-mono text-xs">{value}</span>
-              </div>
-            );
-          })}
         </CardContent>
       </Card>
     </div>
