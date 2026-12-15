@@ -122,8 +122,8 @@ export default function CamerasSettings() {
                 className="flex flex-col gap-2 rounded-md border p-3 text-sm sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="min-w-0">
-                  <p className="flex items-center gap-2 font-medium">
-                    <span className="truncate">{camera.name}</span>
+                  <p className="flex flex-wrap items-center gap-2 font-medium">
+                    <span className="break-words">{camera.name}</span>
                     <Badge variant={camera.running ? 'default' : 'secondary'} className="text-[10px]">
                       {camera.running ? 'Aktif' : 'Mati'}
                     </Badge>
@@ -141,7 +141,7 @@ export default function CamerasSettings() {
                       </Badge>
                     )}
                   </p>
-                  <p className="truncate text-xs text-muted-foreground">{camera.rtsp_url}</p>
+                  <p className="break-all text-xs text-muted-foreground">{camera.rtsp_url}</p>
                 </div>
                 <div className="flex shrink-0 gap-2">
                   <Button variant="outline" size="sm" onClick={() => startEdit(camera)}>

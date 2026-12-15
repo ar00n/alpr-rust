@@ -206,9 +206,9 @@ export default function Diagnostics() {
   return (
     <div className="space-y-6">
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
+        <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
               <Activity className="w-4 h-4 text-primary" />
               Kesehatan Sistem
               <StatusBadge status={data?.status === 'ok' ? 'healthy' : 'degraded'} />
@@ -333,36 +333,40 @@ export default function Diagnostics() {
           className="cursor-pointer select-none"
           onClick={() => setShowFunnel(!showFunnel)}
         >
-          <CardTitle className="flex items-center gap-2 text-base font-medium">
-            <Activity className="w-4 h-4 text-primary" />
-            Alur Deteksi
-            <span className="text-xs font-normal text-muted-foreground">
-              dari frame kamera sampai plat tersimpan (sejak restart)
-            </span>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <CardTitle className="flex items-center gap-2 text-base font-medium">
+                <Activity className="w-4 h-4 text-primary" />
+                Alur Deteksi
+              </CardTitle>
+              <CardDescription className="mt-1">
+                dari frame kamera sampai plat tersimpan (sejak restart)
+              </CardDescription>
+            </div>
             <ChevronDown
-              className={`ml-auto w-4 h-4 text-muted-foreground transition-transform ${
+              className={`mt-0.5 w-4 h-4 shrink-0 text-muted-foreground transition-transform ${
                 showFunnel ? 'rotate-180' : ''
               }`}
             />
-          </CardTitle>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-lg border p-3">
-              <p className="text-xs text-muted-foreground">Frame diproses</p>
-              <p className="mt-1 text-2xl font-semibold">{framesProcessed}</p>
+            <div className="rounded-lg border p-2.5 sm:p-3">
+              <p className="text-[11px] text-muted-foreground sm:text-xs">Frame diproses</p>
+              <p className="mt-1 text-xl font-semibold sm:text-2xl">{framesProcessed}</p>
             </div>
-            <div className="rounded-lg border p-3">
-              <p className="text-xs text-muted-foreground">Kandidat plat</p>
-              <p className="mt-1 text-2xl font-semibold">{candidates}</p>
-              <p className="text-[11px] text-muted-foreground">
+            <div className="rounded-lg border p-2.5 sm:p-3">
+              <p className="text-[11px] text-muted-foreground sm:text-xs">Kandidat plat</p>
+              <p className="mt-1 text-xl font-semibold sm:text-2xl">{candidates}</p>
+              <p className="text-[10px] text-muted-foreground sm:text-[11px]">
                 {pct(candidates, framesProcessed)} dari frame
               </p>
             </div>
-            <div className="rounded-lg border p-3">
-              <p className="text-xs text-muted-foreground">Plat tersimpan</p>
-              <p className="mt-1 text-2xl font-semibold">{persisted}</p>
-              <p className="text-[11px] text-muted-foreground">
+            <div className="rounded-lg border p-2.5 sm:p-3">
+              <p className="text-[11px] text-muted-foreground sm:text-xs">Plat tersimpan</p>
+              <p className="mt-1 text-xl font-semibold sm:text-2xl">{persisted}</p>
+              <p className="text-[10px] text-muted-foreground sm:text-[11px]">
                 {pct(persisted, candidates)} dari kandidat
               </p>
             </div>
