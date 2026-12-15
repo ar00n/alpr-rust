@@ -32,7 +32,9 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::websocket_handler))
         .routes(routes!(handlers::login_user))
         .routes(routes!(handlers::health::health))
-        .routes(routes!(handlers::health::ready));
+        .routes(routes!(handlers::health::ready))
+        .routes(routes!(handlers::get_branding))
+        .routes(routes!(handlers::get_logo));
 
     let auth_routes = OpenApiRouter::new()
         .routes(routes!(handlers::get_history_handler))
@@ -101,6 +103,9 @@ pub fn build_router(state: AppState) -> Router {
             handlers::delete_display_key
         ))
         .routes(routes!(handlers::update_display_config))
+        .routes(routes!(handlers::update_branding))
+        .routes(routes!(handlers::upload_logo))
+        .routes(routes!(handlers::delete_logo))
         .routes(routes!(handlers::get_tuning, handlers::update_tuning))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(

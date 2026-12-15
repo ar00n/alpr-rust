@@ -31,11 +31,17 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { RtspSetupModal } from './components/RtspSetupModal';
+import { useBranding } from '@/lib/branding';
 import CustomActions from './components/CustomActions';
 import Diagnostics from './components/Diagnostics';
 
 export default function App() {
   const { isAdmin, logout, token } = useAuthStore();
+  const { branding } = useBranding();
+
+  useEffect(() => {
+    document.title = branding.title;
+  }, [branding.title]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<'Connected' | 'Disconnected' | 'Error' | 'Reconnecting'>('Disconnected');
 
@@ -178,12 +184,16 @@ export default function App() {
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 sm:pb-6 border-b">
         {/* Title & Icon */}
         <div className="flex items-center gap-3 sm:gap-4">
-          <div className="p-2 sm:p-2.5 bg-primary/10 rounded-lg text-primary shrink-0">
-            <Car className="w-5 h-5 sm:w-6 sm:h-6" />
+          <div className="flex h-9 w-9 sm:h-11 sm:w-11 items-center justify-center overflow-hidden rounded-lg bg-primary/10 text-primary shrink-0">
+            {branding.logo_url ? (
+              <img src={branding.logo_url} alt="Logo" className="h-full w-full object-contain" />
+            ) : (
+              <Car className="w-5 h-5 sm:w-6 sm:h-6" />
+            )}
           </div>
           <div>
-            <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight">ANPR Dashboard</h1>
-            <p className="text-xs sm:text-sm text-muted-foreground">Live Traffic & Access Control</p>
+            <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight">{branding.title}</h1>
+            <p className="text-xs sm:text-sm text-muted-foreground">{branding.subtitle}</p>
           </div>
         </div>
 

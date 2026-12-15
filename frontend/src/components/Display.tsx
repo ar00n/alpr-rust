@@ -7,6 +7,7 @@ import { useCameras, type Camera } from '@/lib/cameras';
 import type { PlateRead } from '@/lib/rust_api/schema';
 import { useMjpegStream } from '@/src/hooks/useMjpegStream';
 import { useAuthStore } from '@/src/store/useAuthStore';
+import { useBranding } from '@/lib/branding';
 import RoiOverlay from './RoiOverlay';
 
 /**
@@ -190,6 +191,7 @@ function DisplayTile({
 
 export default function Display() {
   const { token, setCredentials } = useAuthStore();
+  const { branding: displayBranding } = useBranding();
   const now = useNow();
   const [displayKey, setDisplayKey] = useState<string | null>(() =>
     localStorage.getItem('display_key'),
@@ -281,8 +283,12 @@ export default function Display() {
     <div className="flex h-screen flex-col gap-3 bg-slate-950 p-4">
       <header className="flex items-center justify-between border-b border-slate-800 pb-2">
         <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-200">
-          <Activity size={20} className="text-emerald-400" />
-          ANPR — Monitor Lokasi
+          {displayBranding.logo_url ? (
+            <img src={displayBranding.logo_url} alt="Logo" className="h-6 w-6 object-contain" />
+          ) : (
+            <Activity size={20} className="text-emerald-400" />
+          )}
+          {displayBranding.title} — Monitor Lokasi
         </h1>
         <span className="font-mono text-xl text-slate-400">
           {new Date(now).toLocaleString([], {

@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod branding;
 pub mod allow_list;
 pub mod cameras;
 pub mod diagnostics;
@@ -13,6 +14,7 @@ pub mod users;
 pub mod ws;
 
 pub use actions::*;
+pub use branding::*;
 pub use allow_list::*;
 pub use cameras::*;
 pub use diagnostics::*;

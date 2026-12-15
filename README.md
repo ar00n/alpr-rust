@@ -75,6 +75,16 @@ Action yang sudah tersimpan bisa diubah lewat tombol **Edit** (PUT `/api/custom-
 kredensial (token/password/API key) tidak pernah ditampilkan — biarkan kosong untuk
 mempertahankan yang lama.
 
+### Branding (judul, subjudul, logo)
+
+Admin dapat mengubah **Settings → Tampilan / Branding**: judul (maks 60), subjudul (maks 90),
+dan logo (PNG/JPEG/WebP, maks 512 KB, disimpan di `data/branding/`). Berlaku untuk header
+dashboard, judul tab browser, dan layar kios. Tanpa logo → ikon bawaan.
+
+Endpoint: `GET /api/branding` & `GET /api/branding/logo` (publik), `PUT /api/settings/branding`,
+`POST /api/settings/branding/logo` (body = bytes gambar, header Content-Type),
+`DELETE /api/settings/branding/logo` (admin). SVG sengaja ditolak (alasan keamanan).
+
 ### Observability
 - **Tab Diagnostics** (admin): status per kamera (`healthy/degraded/offline/disabled/starting`),
   FPS konfigurasi/nyata/inferensi, drop %, latency rata-rata & P95, queue latency,
