@@ -66,6 +66,11 @@ Aksi HTTP (`Actions`) punya **jenis**:
 
 Keduanya saklar terpisah di Settings → Processing Engine. Aksi lama (tanpa `kind`) dianggap `gate`.
 
+Variabel yang bisa dipakai di **Body Template**: `${LICENCE_PLATE}`, `${CAMERA_ID}`,
+`${CAMERA_NAME}`, `${TIMESTAMP}` (RFC3339 UTC), `${CONFIDENCE}` (0–1, 2 desimal).
+Semua disisipkan dengan aman untuk JSON (tanda kutip di nama kamera di-escape).
+Tombol **Test** memakai `${CAMERA_NAME}=TEST`, `${CAMERA_ID}=0`.
+
 ### Observability
 - **Tab Diagnostics** (admin): status per kamera (`healthy/degraded/offline/disabled/starting`),
   FPS konfigurasi/nyata/inferensi, drop %, latency rata-rata & P95, queue latency,

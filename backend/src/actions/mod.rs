@@ -76,6 +76,54 @@ pub fn is_ip_allowed(ip: IpAddr) -> bool {
     }
 }
 
+/// Data yang bisa dipakai di body template.
+#[derive(Debug, Clone)]
+pub struct ActionContext {
+    pub plate: String,
+    pub camera_id: i64,
+    pub camera_name: String,
+    /// Waktu kejadian (RFC3339, UTC).
+    pub timestamp: String,
+    pub confidence: f32,
+}
+
+impl ActionContext {
+    /// Untuk tombol "Test" di UI.
+    pub fn sample() -> Self {
+        Self {
+            plate: "TEST_PLATE_123".to_string(),
+            camera_id: 0,
+            camera_name: "TEST".to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            confidence: 1.0,
+        }
+    }
+}
+
+/// String aman untuk disisipkan ke dalam body JSON (tanpa tanda kutip).
+fn json_escape(value: &str) -> String {
+    match serde_json::to_string(value) {
+        Ok(quoted) if quoted.len() >= 2 => quoted[1..quoted.len() - 1].to_string(),
+        _ => value.to_string(),
+    }
+}
+
+/// Ganti variabel template:
+/// `${LICENCE_PLATE}`, `${CAMERA_ID}`, `${CAMERA_NAME}`, `${TIMESTAMP}`, `${CONFIDENCE}`.
+pub fn render_template(template: &str, ctx: &ActionContext) -> String {
+    let mut out = template.to_string();
+    for (token, value) in [
+        ("${LICENCE_PLATE}", json_escape(&ctx.plate)),
+        ("${CAMERA_ID}", ctx.camera_id.to_string()),
+        ("${CAMERA_NAME}", json_escape(&ctx.camera_name)),
+        ("${TIMESTAMP}", json_escape(&ctx.timestamp)),
+        ("${CONFIDENCE}", format!("{:.2}", ctx.confidence)),
+    ] {
+        out = out.replace(token, &value);
+    }
+    out
+}
+
 pub async fn execute_action(
     action_url: &str,
     method_str: &str,
@@ -83,7 +131,7 @@ pub async fn execute_action(
     headers_val: Option<&Value>,
     auth_type: &str,
     auth_data: Option<&Value>,
-    licence_plate: &str,
+    ctx: &ActionContext,
     allow_retry: bool,
 ) -> Result<(u16, String), AppError> {
     let url = Url::parse(action_url).map_err(|_| AppError::bad_request("Failed to parse url"))?;
@@ -161,11 +209,7 @@ pub async fn execute_action(
     }
 
     if let Some(body_tmpl) = template {
-        let escaped_plate = serde_json::to_string(licence_plate)
-            .map_err(|_| AppError::bad_request("Failed to serialize licence plate"))?;
-        let clean_plate = &escaped_plate[1..escaped_plate.len() - 1];
-
-        let final_body = body_tmpl.replace("${LICENCE_PLATE}", clean_plate);
+        let final_body = render_template(body_tmpl, ctx);
 
         if serde_json::from_str::<Value>(&final_body).is_ok() {
             request = request.header("Content-Type", "application/json");
@@ -230,5 +274,37 @@ pub async fn execute_action(
                 )));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn renders_all_variables_and_escapes_strings() {
+        let ctx = ActionContext {
+            plate: "W3007CH".to_string(),
+            camera_id: 4,
+            camera_name: "TS3 \"MASUK\"".to_string(),
+            timestamp: "2026-12-15T08:30:00Z".to_string(),
+            confidence: 0.973,
+        };
+        let out = render_template(
+            r#"{"plate":"${LICENCE_PLATE}","cam":${CAMERA_ID},"name":"${CAMERA_NAME}","at":"${TIMESTAMP}","conf":${CONFIDENCE}}"#,
+            &ctx,
+        );
+        assert_eq!(
+            out,
+            r#"{"plate":"W3007CH","cam":4,"name":"TS3 \"MASUK\"","at":"2026-12-15T08:30:00Z","conf":0.97}"#
+        );
+        // hasil tetap JSON valid
+        assert!(serde_json::from_str::<Value>(&out).is_ok());
+    }
+
+    #[test]
+    fn leaves_unknown_tokens_untouched() {
+        let ctx = ActionContext::sample();
+        assert_eq!(render_template("x ${TIDAK_ADA} y", &ctx), "x ${TIDAK_ADA} y");
     }
 }

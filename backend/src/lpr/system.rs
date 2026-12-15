@@ -410,6 +410,8 @@ pub fn start_lpr_system(
                                 &db_for_gate,
                                 &encryption_key_clone,
                                 &event_for_gate.plate,
+                                event_for_gate.camera_id,
+                                event_for_gate.confidence,
                             )
                             .await;
                         }
@@ -431,6 +433,8 @@ pub fn start_lpr_system(
                                 &db_for_gate,
                                 &encryption_key_clone,
                                 &event_for_gate.plate,
+                                event_for_gate.camera_id,
+                                event_for_gate.confidence,
                             )
                             .await;
                         }

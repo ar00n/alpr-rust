@@ -134,7 +134,7 @@ pub async fn test_custom_action(
         payload.headers.as_ref(),
         &payload.auth_type,
         payload.auth_data.as_ref(),
-        "TEST_PLATE_123",
+        &crate::actions::ActionContext::sample(),
         payload
             .kind
             .as_deref()

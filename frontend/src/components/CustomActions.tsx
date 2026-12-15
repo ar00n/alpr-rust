@@ -322,7 +322,10 @@ export default function CustomActions() {
                   placeholder='{"plate": "${LICENCE_PLATE}"}'
                 />
                 <p className="text-xs text-muted-foreground">
-                  Use <code>{`\${LICENCE_PLATE}`}</code> to inject the detected plate.
+                  Variabel: <code>{`\${LICENCE_PLATE}`}</code> plat,{' '}
+                  <code>{`\${CAMERA_ID}`}</code> id kamera, <code>{`\${CAMERA_NAME}`}</code> nama
+                  kamera, <code>{`\${TIMESTAMP}`}</code> waktu (UTC),{' '}
+                  <code>{`\${CONFIDENCE}`}</code> keyakinan.
                 </p>
               </div>
             </div>
