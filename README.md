@@ -377,6 +377,7 @@ fine-tune dengan gambar dari kamera sendiri (lihat `tools/`).
 | `tools/prepare_dataset.py` | Susun struktur dataset YOLO (label kosong = hard negative) |
 | `tools/train_plate.py` | Fine-tune YOLO + export ONNX (`nms=True`) |
 | `tools/synth_ocr_dataset.py` | Generator dataset OCR sintetis plat RI (font di `tools/fonts/`) — lihat `docs/TRAIN_OCR.md` |
+| `tools/ocr_train/` | Notebook Colab T4 (`colab_train_ocr.ipynb`), `build_colab_dataset.py` (gabung sintetis + crop asli), `export_onnx.py` (export ONNX terverifikasi) |
 
 Contoh menjalankan probe:
 

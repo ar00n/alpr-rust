@@ -98,6 +98,40 @@ Catatan performa terukur (CPU 16 thread, RTX tidak dipakai dari Docker "Kiri"):
 - Di GPU (RTX 4060 host / Colab T4): perkiraan 20–40x lebih cepat — disarankan untuk
   training sesungguhnya.
 
+
+## Jalur Colab T4 (disarankan — GPU gratis)
+
+1. **Buat zip dataset** (sintetis + crop asli dari History):
+
+```bash
+# ambil CSV Export dataset dari dashboard (perlu JWT admin):
+curl -s http://localhost:8888/api/history/dataset -H "Authorization: Bearer $TOKEN" -o dataset.csv
+# lalu:
+docker run --rm -v "$PWD:/app" -v "$PWD/..:/export" python:3.12-slim bash -c   "pip install -q pillow numpy && python /app/tools/ocr_train/build_colab_dataset.py      --out /export/dataset_ocr.zip --synth 3000 --val 300      --export-csv /export/dataset.csv --api-url http://host.docker.internal:8888 --token $TOKEN"
+```
+
+`build_colab_dataset.py` mengunduh crop asli lewat `GET /api/snapshot/{file}`, mengubah label
+menjadi format berspasi (`B 7673 TDA`), dan mencampur sintetis + asli.
+
+2. **Buka `tools/ocr_train/colab_train_ocr.ipynb` di Google Colab** (unggah file notebook ke
+   Colab atau buka lewat GitHub), pilih **Runtime → Change runtime type → T4 GPU**, lalu
+   jalankan semua sel. Notebook akan: install PaddleOCR 2.7 + paddlepaddle-gpu 2.6.2 +
+   paddle2onnx 1.2.11, unduh bobot `en_PP-OCRv4_rec`, training (±15–40 menit), ekspor ONNX
+   via `export_onnx.py` (input `[1,3,48,320]`, output CTC `[1,T,38]`), mengevaluasi di val,
+   dan mengunduh `rec_plat_export.zip` (`rec_plat.onnx` + `charset_nospace.txt`).
+
+3. **Pasang di backend**: taruh kedua file di `backend/models/`, set
+   `PLATE_OCR_MODEL=models/rec_plat.onnx` dan `PLATE_OCR_DICT=models/charset_nospace.txt`
+   di `.env`, restart backend. Rollback: kembalikan env ke model lama.
+
+Catatan penting:
+- `paddle2onnx` harus versi **1.2.x** untuk paddle 2.6.x (versi 2.x menolak paddle < 3.0).
+- Di sebagian lingkungan `import pyclipper` harus sebelum `import paddle` (kalau tidak
+  muncul `zlib.error`); notebook sudah menulis `sitecustomize.py` untuk itu.
+- Ekspor sudah diuji lokal: menghasilkan ONNX ±7,6 MB, input dinamis `[?,3,48,?]`,
+  output `[1,?,38]` (37 karakter + blank), cocok dengan `recognition.rs` (vocab = blank +
+  36 baris dict + spasi).
+
 ## 4. Ekspor ke ONNX & uji
 
 - Konversi model terbaik ke ONNX dengan bentuk input tetap `[1,3,48,320]` dan output
