@@ -74,6 +74,30 @@ python tools/train.py -c configs/rec/PP-OCRv6/PP-OCRv6_rec_small.yml \
 Catatan: weight pra-latih harus model **rec** dengan arsitektur yang sama (ONNX yang ada di
 repo tidak bisa langsung di-fine-tune — perlu `.pdparams` asli dari PaddleOCR).
 
+
+## Jalur yang sudah diuji di mesin ini (CPU)
+
+Terverifikasi jalan di Docker `python:3.10-slim`, tanpa GPU:
+
+```bash
+pip install paddlepaddle==2.6.2 "numpy==1.26.4" requests visualdl   opencv-python-headless shapely scikit-image imgaug pyclipper lmdb tqdm rapidfuzz pyyaml attrdict3
+git clone --depth 1 --branch release/2.7 https://github.com/PaddlePaddle/PaddleOCR.git
+# unduh bobot pra-latih rec Inggris (head CTC 97 kelas; otomatis di-skip saat dict beda)
+curl -LO https://paddleocr.bj.bcebos.com/PP-OCRv4/english/en_PP-OCRv4_rec_train.tar
+tar -xf en_PP-OCRv4_rec_train.tar
+# config contoh: tools/ocr_train/rec_ppocrv4_en_plat.yml (karakter A-Z 0-9, use_space_char)
+cd PaddleOCR && python tools/train.py -c ../tools/ocr_train/rec_ppocrv4_en_plat.yml
+```
+
+`dataset_ocr/charset_nospace.txt` = 36 baris A-Z 0-9 (spasi ditambahkan otomatis oleh
+`use_space_char: True`; jangan masukkan baris spasi ke dict).
+
+Catatan performa terukur (CPU 16 thread, RTX tidak dipakai dari Docker "Kiri"):
+- 400 gambar sintetis, PP-OCRv4 rec SVTR_LCNet (MultiHead CTC+NRTR): **±8 menit/epoch**
+  (±0,85 gambar/detik) — 2.000 gambar x 10 epoch ≈ 6–7 jam.
+- Di GPU (RTX 4060 host / Colab T4): perkiraan 20–40x lebih cepat — disarankan untuk
+  training sesungguhnya.
+
 ## 4. Ekspor ke ONNX & uji
 
 - Konversi model terbaik ke ONNX dengan bentuk input tetap `[1,3,48,320]` dan output
