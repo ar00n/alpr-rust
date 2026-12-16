@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Activity, CheckCircle2, XCircle, CameraOff } from 'lucide-react';
 
@@ -19,6 +19,7 @@ type PlateReadEx = PlateRead & { camera_id?: number | null };
 
 const WINDOW_MS = 10 * 60 * 1000; // hanya tampilkan 10 menit terakhir
 const PER_CAMERA = 3;
+const VIDEO_AR = 16 / 9;
 
 function useNow(intervalMs = 1000) {
   const [now, setNow] = useState(() => Date.now());
@@ -72,6 +73,33 @@ function zoomFactor(roi: string): string {
   return (100 / Math.max(w, h)).toFixed(1);
 }
 
+/**
+ * Pilih jumlah kolom x baris yang membuat video 16:9 paling besar untuk N kamera
+ * pada area dengan rasio lebar/tinggi `areaAr` (kios 16:9, 4:3, dsb).
+ */
+function bestGrid(n: number, areaAr: number): { cols: number; rows: number } {
+  let cols = 1;
+  let rows = Math.max(1, n);
+  let bestScore = -1;
+  for (let c = 1; c <= Math.max(1, n); c++) {
+    const r = Math.ceil(n / c);
+    const cw = areaAr / c;
+    const ch = 1 / r;
+    const vw = Math.min(cw, ch * VIDEO_AR);
+    const score = vw * (vw / VIDEO_AR);
+    if (score > bestScore + 1e-9) {
+      bestScore = score;
+      cols = c;
+      rows = r;
+    }
+  }
+  return { cols, rows };
+}
+
+/** Tinggi pita plat di bawah video (px) — dipakai di hitungan lebar video (cqh). */
+const PLATES_STRIP_PX = 44;
+const VIDEO_WIDTH_CSS = `min(100cqw, calc((100cqh - ${PLATES_STRIP_PX}px) * 16 / 9))`;
+
 function DisplayTile({
   camera,
   plates,
@@ -93,30 +121,22 @@ function DisplayTile({
   const online = status === 'connected' && !stale;
 
   return (
-    <div className="flex min-h-0 flex-col gap-2 self-start">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="truncate text-lg font-semibold text-slate-100">{camera.name}</h2>
-        <span
-          className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-            online ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'
-          }`}
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${online ? 'bg-emerald-400' : 'bg-red-400'}`}
-          />
-          {online ? 'LIVE' : camera.running ? `0 frame ${frameAge ?? '?'}s` : 'MATI'}
-        </span>
-      </div>
-
+    <div
+      className="flex h-full min-h-0 flex-col items-center justify-center gap-1.5"
+      style={{ containerType: 'size' } as React.CSSProperties}
+    >
+      {/* Wadah video selalu 16:9 supaya overlay ROI/area tepat; ukurannya
+          mengikuti sel grid lewat container query (cqw/cqh). */}
       <div
-        className={`relative aspect-video w-full rounded-lg border-2 bg-black ${
-          zoom && camera.roi ? 'border-emerald-500/50 p-2' : 'border-slate-800 overflow-hidden'
+        className={`relative aspect-video overflow-hidden rounded-xl border bg-black shadow-lg ${
+          zoom && camera.roi ? 'border-emerald-500/40 p-1.5' : 'border-slate-800'
         }`}
+        style={{ width: VIDEO_WIDTH_CSS }}
       >
         <div
           className={
             zoom && camera.roi
-              ? 'relative h-full w-full overflow-hidden rounded-md border border-emerald-500/30 bg-slate-950'
+              ? 'relative h-full w-full overflow-hidden rounded-lg bg-slate-950'
               : 'relative h-full w-full overflow-hidden'
           }
         >
@@ -129,42 +149,80 @@ function DisplayTile({
             alt={`Stream ${camera.name}`}
           />
         </div>
+
+        {/* Status di kanan-atas, nama kamera di kiri-bawah (menghindari OSD jam kamera) */}
+        <span
+          className={`pointer-events-none absolute right-2 top-2 flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-sm sm:text-[11px] ${
+            online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${online ? 'bg-emerald-400' : 'bg-red-400'}`}
+          />
+          {online ? 'LIVE' : camera.running ? `0 frame ${frameAge ?? '?'}s` : 'MATI'}
+        </span>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end bg-gradient-to-t from-black/75 via-black/25 to-transparent p-2">
+          <span className="truncate rounded-md bg-black/50 px-2 py-0.5 text-xs font-semibold tracking-wide text-white backdrop-blur-sm sm:text-sm">
+            {camera.name}
+          </span>
+        </div>
+
         {status !== 'connected' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-slate-500">
-            <CameraOff size={18} /> tidak ada sinyal
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/80 text-sm text-slate-400">
+            <CameraOff size={20} />
+            tidak ada sinyal
           </div>
         )}
+
         {/* ROI opsional: aktifkan dengan /display?roi=1 (default disembunyikan) */}
-        {showRoi && !zoom && status === 'connected' && (camera.roi || camera.exclude_zones || camera.exclude_polygons) && (
-          <RoiOverlay
-            roi={camera.roi}
-            excludeZones={camera.exclude_zones}
-            excludePolygons={camera.exclude_polygons}
-          />
-        )}
+        {showRoi &&
+          !zoom &&
+          status === 'connected' &&
+          (camera.roi || camera.exclude_zones || camera.exclude_polygons) && (
+            <RoiOverlay
+              roi={camera.roi}
+              excludeZones={camera.exclude_zones}
+              excludePolygons={camera.exclude_polygons}
+            />
+          )}
+
         {zoom && camera.roi && status === 'connected' && (
-          <span className="pointer-events-none absolute bottom-2.5 right-2.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+          <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
             zoom ×{zoomFactor(camera.roi)} · ROI {camera.roi}
           </span>
         )}
       </div>
 
-      <div className="space-y-1.5">
+      {/* Pita plat terakhir: tinggi tetap supaya semua ubin sejajar */}
+      <div
+        className="flex items-stretch gap-1.5 overflow-hidden"
+        style={{ width: VIDEO_WIDTH_CSS, height: PLATES_STRIP_PX }}
+      >
         {plates.length === 0 ? (
-          <p className="rounded-md border border-slate-800 px-3 py-2 text-sm text-slate-500">
+          <div className="flex flex-1 items-center justify-center rounded-lg border border-slate-800/60 text-[11px] text-slate-600">
             belum ada plat
-          </p>
+          </div>
         ) : (
           plates.map((plate) => (
             <div
               key={plate.id ?? `${plate.plate}-${plate.timestamp}`}
-              className="flex items-center justify-between gap-3 rounded-md border border-slate-800 bg-slate-900/60 px-3 py-2"
+              className={`flex min-w-0 flex-1 flex-col justify-center rounded-lg border bg-slate-900/70 px-2 py-0.5 ${
+                plate.was_allowed ? 'border-emerald-500/40' : 'border-slate-800'
+              }`}
+              title={plate.was_allowed ? 'Ada di daftar izin' : 'Tidak ada di daftar izin'}
             >
-              <span className="font-mono text-3xl font-bold tracking-wider text-white">
-                {plate.plate}
-              </span>
-              <span className="flex items-center gap-3">
-                <span className="text-sm text-slate-400">
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-mono text-sm font-bold leading-tight tracking-wider text-white sm:text-base">
+                  {plate.plate}
+                </span>
+                {plate.was_allowed ? (
+                  <CheckCircle2 size={12} className="shrink-0 text-emerald-400" />
+                ) : (
+                  <XCircle size={12} className="shrink-0 text-slate-500" />
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[10px] leading-tight">
+                <span className="text-slate-500">
                   {new Date(plate.timestamp).toLocaleTimeString([], {
                     hour: '2-digit',
                     minute: '2-digit',
@@ -172,19 +230,13 @@ function DisplayTile({
                   })}
                 </span>
                 <span
-                  className={`flex items-center gap-1 text-xs font-semibold ${
-                    plate.was_allowed ? 'text-emerald-400' : 'text-slate-400'
+                  className={`truncate font-semibold ${
+                    plate.was_allowed ? 'text-emerald-400' : 'text-slate-500'
                   }`}
-                  title={
-                    plate.was_allowed
-                      ? 'Ada di daftar izin'
-                      : 'Tidak ada di daftar izin'
-                  }
                 >
-                  {plate.was_allowed ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
                   {plate.was_allowed ? 'TERDAFTAR' : 'BELUM TERDAFTAR'}
                 </span>
-              </span>
+              </div>
             </div>
           ))
         )}
@@ -280,30 +332,70 @@ export default function Display() {
     );
   }
 
-  const enabled = (cameras ?? []).filter((c) => c.enabled);
-  const columns = enabled.length <= 1 ? 1 : enabled.length <= 4 ? 2 : 3;
+  const enabled = (cameras ?? []).filter((c) => c.enabled).slice(0, 6);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [areaAr, setAreaAr] = useState(() => window.innerWidth / Math.max(1, window.innerHeight));
+
+  // Ukuran area grid (bukan window) -> pilih susunan kolom x baris terbaik.
+  useLayoutEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) setAreaAr(r.width / r.height);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [enabled.length]);
+
+  const { cols, rows } = bestGrid(Math.max(1, enabled.length), areaAr);
+
+  const onlineCount = enabled.filter((c) => {
+    const age = c.last_frame_age_secs;
+    return c.running && (age == null || age <= 10);
+  }).length;
 
   return (
-    <div className="flex h-screen flex-col gap-3 bg-slate-950 p-4">
-      <header className="flex items-center justify-between border-b border-slate-800 pb-2">
-        <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-200">
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-200">
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-800/80 bg-slate-950/90 px-4 py-2">
+        <h1 className="flex min-w-0 items-center gap-2.5 text-lg font-semibold tracking-tight text-slate-100">
           {displayBranding.logo_url ? (
-            <img src={displayBranding.logo_url} alt="Logo" className="h-6 w-6 object-contain" />
+            <img src={displayBranding.logo_url} alt="Logo" className="h-6 w-6 shrink-0 object-contain" />
           ) : (
-            <Activity size={20} className="text-emerald-400" />
+            <Activity size={20} className="shrink-0 text-emerald-400" />
           )}
-          {displayBranding.title} — Monitor Lokasi
+          <span className="truncate">{displayBranding.title} — Monitor Lokasi</span>
+          {enabled.length > 0 && (
+            <span
+              className={`ml-2 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                onlineCount === enabled.length
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'bg-amber-500/15 text-amber-400'
+              }`}
+            >
+              {onlineCount}/{enabled.length} kamera
+            </span>
+          )}
         </h1>
-        <span className="font-mono text-xl text-slate-400">
-          {new Date(now).toLocaleString([], {
-            weekday: 'short',
-            day: '2-digit',
-            month: 'short',
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })}
-        </span>
+        <div className="flex shrink-0 items-baseline gap-3">
+          <span className="hidden text-xs text-slate-500 sm:inline">
+            {new Date(now).toLocaleDateString('id-ID', {
+              weekday: 'short',
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+            })}
+          </span>
+          <span className="font-mono text-xl font-medium tabular-nums tracking-wide text-slate-200">
+            {new Date(now).toLocaleTimeString('id-ID', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            })}
+          </span>
+        </div>
       </header>
 
       {enabled.length === 0 ? (
@@ -312,17 +404,25 @@ export default function Display() {
         </div>
       ) : (
         <div
-          className="grid min-h-0 flex-1 gap-4"
-          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+          ref={gridRef}
+          className="flex min-h-0 flex-1 flex-wrap content-center justify-center gap-3 overflow-hidden p-3"
         >
-          {enabled.slice(0, 6).map((camera) => (
-            <DisplayTile
+          {enabled.map((camera) => (
+            <div
               key={camera.id}
-              camera={camera}
-              plates={byCamera.get(camera.id) ?? []}
-              showRoi={showRoi}
-              zoom={forceZoom || Boolean(camera.display_zoom)}
-            />
+              className="min-h-0 min-w-0"
+              style={{
+                width: `calc((100% - ${(cols - 1) * 12}px) / ${cols})`,
+                height: `calc((100% - ${(rows - 1) * 12}px) / ${rows})`,
+              }}
+            >
+              <DisplayTile
+                camera={camera}
+                plates={byCamera.get(camera.id) ?? []}
+                showRoi={showRoi}
+                zoom={forceZoom || Boolean(camera.display_zoom)}
+              />
+            </div>
           ))}
         </div>
       )}
