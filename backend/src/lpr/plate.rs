@@ -380,3 +380,34 @@ mod tests {
         assert_eq!(lut[255], 255);
     }
 }
+
+/// Terapkan kamus koreksi hasil belajar (bacaan OCR salah -> plat benar).
+/// Mengembalikan None bila tidak ada entri atau entri tidak mengubah apa-apa.
+pub fn apply_correction(
+    corrections: &std::collections::HashMap<String, String>,
+    plate: &str,
+) -> Option<String> {
+    corrections
+        .get(plate)
+        .filter(|c| c.as_str() != plate)
+        .cloned()
+}
+
+#[cfg(test)]
+mod correction_tests {
+    use super::apply_correction;
+    use std::collections::HashMap;
+
+    #[test]
+    fn applies_learned_correction_only_when_needed() {
+        let mut map = HashMap::new();
+        map.insert("G7673TCA".to_string(), "B7673TDA".to_string());
+        map.insert("W3007CH".to_string(), "W3007CH".to_string());
+        assert_eq!(
+            apply_correction(&map, "G7673TCA").as_deref(),
+            Some("B7673TDA")
+        );
+        assert_eq!(apply_correction(&map, "W3007CH"), None); // identik -> abaikan
+        assert_eq!(apply_correction(&map, "L5255T"), None); // tidak ada di kamus
+    }
+}

@@ -175,6 +175,40 @@ pub async fn verify_plate(
 
     let status = if payload.correct { "VERIFIED" } else { "CORRECTED" };
 
+    // Pembelajaran dari koreksi: simpan pasangan (bacaan OCR salah -> plat benar)
+    // supaya bacaan berikutnya langsung dibetulkan; atau hapus entri bila plat
+    // dinyatakan sudah benar.
+    if let Some(corrected_plate) = &corrected {
+        if let Some(raw_plate) =
+            sqlx::query_scalar::<_, String>("SELECT plate FROM plate_reads WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+        {
+            if &raw_plate != corrected_plate {
+                sqlx::query(
+                    "INSERT INTO plate_corrections (raw, corrected, hits) VALUES (?, ?, 0) \
+                     ON CONFLICT(raw) DO UPDATE SET corrected = excluded.corrected, \
+                     updated_at = CURRENT_TIMESTAMP",
+                )
+                .bind(&raw_plate)
+                .bind(corrected_plate)
+                .execute(&state.db)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            }
+        }
+    } else {
+        sqlx::query(
+            "DELETE FROM plate_corrections WHERE raw = (SELECT plate FROM plate_reads WHERE id = ?)",
+        )
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    }
+
     sqlx::query(
         "UPDATE plate_reads SET is_correct = ?, corrected_plate = ?, verified_at = CURRENT_TIMESTAMP,          detection_status = ? WHERE id = ?",
     )

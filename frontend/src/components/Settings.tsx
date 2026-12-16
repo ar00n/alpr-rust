@@ -3,6 +3,7 @@ import EngineSettings from "./settings/EngineSettings";
 import CamerasSettings from "./settings/CamerasSettings";
 import DisplayKeySettings from "./settings/DisplayKeySettings";
 import TuningSettings from "./settings/TuningSettings";
+import CorrectionMemorySettings from "./settings/CorrectionMemorySettings";
 import BrandingSettings from "./settings/BrandingSettings";
 import StorageSettings from "./settings/StorageSettings";
 import UserManagement from "./settings/UserManagement";
@@ -27,6 +28,7 @@ export default function Settings() {
         <DisplayKeySettings />
         <EngineSettings />
         <TuningSettings />
+        <CorrectionMemorySettings />
         <BrandingSettings />
       </div>
 

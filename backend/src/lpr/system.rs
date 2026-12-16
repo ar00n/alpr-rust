@@ -30,6 +30,7 @@ pub fn start_lpr_system(
     // ---------------------------------------------------------
     let mut shutdown_rx_w1 = shutdown_rx.resubscribe();
     let config_rx_w1 = config_rx.clone();
+    let db_pool_corr = db_pool.clone();
 
     tokio::task::spawn_blocking(move || {
         // Mesin LPR: "rust" (YOLO+PaddleOCR lokal) atau "fastalpr" (sidecar Python).
@@ -100,6 +101,11 @@ pub fn start_lpr_system(
             .time_to_idle(Duration::from_secs(3600))
             .build();
 
+        // Kamus koreksi hasil belajar dari koreksi manusia (dimuat ulang tiap 5 dtk).
+        let mut corrections: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut corrections_at = std::time::Instant::now() - Duration::from_secs(60);
+
         let rt = tokio::runtime::Handle::current();
 
         loop {
@@ -114,6 +120,18 @@ pub fn start_lpr_system(
             let Some((camera_id, roi, excludes, frame)) = next else {
                 break;
             };
+
+            if corrections_at.elapsed().as_secs() >= 5 {
+                corrections_at = std::time::Instant::now();
+                if let Ok(rows) = rt.block_on(
+                    sqlx::query_as::<_, (String, String)>(
+                        "SELECT raw, corrected FROM plate_corrections",
+                    )
+                    .fetch_all(&db_pool_corr),
+                ) {
+                    corrections = rows.into_iter().collect();
+                }
+            }
 
             let queue_latency_ms = frame.enqueued_at.elapsed().as_millis() as u64;
             crate::metrics::on_submitted(camera_id);
@@ -210,7 +228,23 @@ pub fn start_lpr_system(
                     }
 
                     for candidate in results {
-                        let (plate, confidence) = (candidate.plate, candidate.confidence);
+                        let (raw_plate, confidence) = (candidate.plate, candidate.confidence);
+                        // Kamus koreksi: bacaan yang pernah dikoreksi manusia langsung
+                        // dibetulkan (Settings > Pembelajaran dari Koreksi).
+                        let plate = match crate::lpr::plate::apply_correction(&corrections, &raw_plate) {
+                            Some(fixed) => {
+                                tracing::info!("[LPR] kamus koreksi: {} -> {}", raw_plate, fixed);
+                                let _ = rt.block_on(
+                                    sqlx::query(
+                                        "UPDATE plate_corrections SET hits = hits + 1 WHERE raw = ?",
+                                    )
+                                    .bind(&raw_plate)
+                                    .execute(&db_pool_corr),
+                                );
+                                fixed
+                            }
+                            None => raw_plate,
+                        };
                         if confidence < config_rx_w1.borrow().min_confidence {
                             crate::metrics::on_conf_rejected(camera_id);
                             crate::metrics::record_rejection(
