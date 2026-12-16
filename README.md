@@ -376,6 +376,7 @@ fine-tune dengan gambar dari kamera sendiri (lihat `tools/`).
 | `tools/check_model.py` | Validasi file ONNX cocok dengan decoder backend (`[1,N,6]`) |
 | `tools/prepare_dataset.py` | Susun struktur dataset YOLO (label kosong = hard negative) |
 | `tools/train_plate.py` | Fine-tune YOLO + export ONNX (`nms=True`) |
+| `tools/synth_ocr_dataset.py` | Generator dataset OCR sintetis plat RI (font di `tools/fonts/`) — lihat `docs/TRAIN_OCR.md` |
 
 Contoh menjalankan probe:
 
