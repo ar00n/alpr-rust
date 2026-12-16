@@ -84,13 +84,19 @@ pub fn start_lpr_system(
         // dianggap sah (mengurangi salah-baca yang berujung gerbang terbuka).
         // Semua jendela waktu disimpan sebagai timestamp (bukan TTL cache) supaya
         // perubahan dari panel Setting langsung berlaku tanpa restart.
-        let unconfirmed_cache: Cache<(i64, String), std::time::Instant> = Cache::builder()
+        // (plat terakhir disimpan utk UNCONFIRMED per kamera, waktu simpan)
+        let unconfirmed_cache: Cache<i64, (String, std::time::Instant)> = Cache::builder()
             .time_to_idle(Duration::from_secs(3600))
             .build();
-        let votes: Cache<(i64, String), (u32, std::time::Instant)> = Cache::builder()
+        // (jumlah vote, pertama terlihat, plat terbaik, confidence terbaik)
+        let votes: Cache<(i64, String), (u32, std::time::Instant, String, f32)> = Cache::builder()
             .time_to_idle(Duration::from_secs(3600))
             .build();
         let debounce_cache: Cache<(i64, String), std::time::Instant> = Cache::builder()
+            .time_to_idle(Duration::from_secs(3600))
+            .build();
+        // Satu kendaraan lewat = satu event: plat terakhir yang dikonfirmasi per kamera.
+        let pass_cache: Cache<i64, (String, std::time::Instant)> = Cache::builder()
             .time_to_idle(Duration::from_secs(3600))
             .build();
 
@@ -232,28 +238,65 @@ pub fn start_lpr_system(
                         let store_unconfirmed = crate::config::bool_var("STORE_UNCONFIRMED", false);
                         let unconfirmed_min_conf =
                             crate::config::f32_var("UNCONFIRMED_MIN_CONFIDENCE", 0.85);
+                        let pass_window =
+                            crate::config::u64_var("PLATE_PASS_WINDOW_SECS", 12).max(1);
 
-                        let key = (camera_id, plate.clone());
                         let now_instant = std::time::Instant::now();
 
-                        if let Some(last) = debounce_cache.get(&key) {
+                        if let Some(last) = debounce_cache.get(&(camera_id, plate.clone())) {
                             if now_instant.duration_since(last).as_secs() < debounce_secs {
                                 crate::metrics::on_duplicate(camera_id);
                                 continue;
                             }
                         }
 
-                        // Hitung voting dalam jendela waktu (reset kalau lewat).
-                        let (prev_count, first_seen) = match votes.get(&key) {
-                            Some((count, first))
-                                if now_instant.duration_since(first).as_secs() < vote_window =>
+                        // Voting fuzzy: OCR sering berubah 1-2 huruf antar frame untuk
+                        // plat yang sama (B/G, C/D, 7/4). Gabungkan kandidat mirip
+                        // (jarak edit <= 2) dalam jendela vote supaya tidak tiap varian
+                        // menjadi "plat baru".
+                        let mut group: Option<((i64, String), u32, std::time::Instant, String, f32)> =
+                            None;
+                        for (k, (count, first, best_plate, best_conf)) in votes.iter() {
+                            if k.0 != camera_id
+                                || now_instant.duration_since(first).as_secs() >= vote_window
                             {
-                                (count, first)
+                                continue;
                             }
-                            _ => (0, now_instant),
-                        };
+                            if plate_distance(&k.1, &plate) <= 2
+                                || plate_distance(&best_plate, &plate) <= 2
+                            {
+                                group = Some((
+                                    (*k).clone(),
+                                    count,
+                                    first,
+                                    best_plate.clone(),
+                                    best_conf,
+                                ));
+                                break;
+                            }
+                        }
+
+                        let (key, prev_count, first_seen, prev_best_plate, prev_best_conf) =
+                            match group {
+                                Some((k, count, first, best_plate, best_conf)) => {
+                                    (k, count, first, best_plate, best_conf)
+                                }
+                                None => (
+                                    (camera_id, plate.clone()),
+                                    0,
+                                    now_instant,
+                                    plate.clone(),
+                                    confidence,
+                                ),
+                            };
                         let seen = prev_count + 1;
-                        votes.insert(key.clone(), (seen, first_seen));
+                        // Plat pemenang = yang confidence-nya tertinggi di kelompok ini.
+                        let (best_plate, best_conf) = if confidence > prev_best_conf {
+                            (plate.clone(), confidence)
+                        } else {
+                            (prev_best_plate, prev_best_conf)
+                        };
+                        votes.insert(key, (seen, first_seen, best_plate.clone(), best_conf));
                         if seen < min_votes {
                             crate::metrics::on_vote_pending(camera_id);
                             tracing::debug!(
@@ -266,19 +309,28 @@ pub fn start_lpr_system(
 
                             // Mode monitoring: simpan kandidat single-vote sebagai
                             // UNCONFIRMED (tidak pernah dipakai untuk gate akses).
-                            let cooldown_ok = match unconfirmed_cache.get(&key) {
-                                Some(at) => {
-                                    now_instant.duration_since(at).as_secs() >= cooldown_secs
+                            let cooldown_ok = match unconfirmed_cache.get(&camera_id) {
+                                Some((p, at)) => {
+                                    plate_distance(&p, &plate) > 2
+                                        || now_instant.duration_since(at).as_secs() >= cooldown_secs
                                 }
                                 None => true,
                             };
+                            let already_passed = pass_cache
+                                .get(&camera_id)
+                                .map(|(p, at)| {
+                                    now_instant.duration_since(at).as_secs() < pass_window
+                                        && plate_distance(&p, &plate) <= 2
+                                })
+                                .unwrap_or(false);
 
                             if store_unconfirmed
                                 && seen == 1
+                                && !already_passed
                                 && confidence >= unconfirmed_min_conf
                                 && cooldown_ok
                             {
-                                unconfirmed_cache.insert(key.clone(), now_instant);
+                                unconfirmed_cache.insert(camera_id, (plate.clone(), now_instant));
                                 let event = PlateEvent {
                                     camera_id,
                                     plate,
@@ -306,7 +358,22 @@ pub fn start_lpr_system(
                             continue;
                         }
 
-                        debounce_cache.insert(key, now_instant);
+                        // Satu kendaraan lewat = satu event: varian OCR lain dari
+                        // kendaraan yang sama dalam pass_window dianggap duplikat.
+                        if let Some((last_plate, at)) = pass_cache.get(&camera_id) {
+                            if now_instant.duration_since(at).as_secs() < pass_window
+                                && plate_distance(&last_plate, &best_plate) <= 2
+                            {
+                                // Jendela geser: selama varian kendaraan yang sama masih
+                                // terlihat, ulur waktunya; event baru hanya setelah
+                                // kendaraan hilang dari kamera selama pass_window.
+                                pass_cache.insert(camera_id, (last_plate, now_instant));
+                                crate::metrics::on_duplicate(camera_id);
+                                continue;
+                            }
+                        }
+                        pass_cache.insert(camera_id, (best_plate.clone(), now_instant));
+                        debounce_cache.insert((camera_id, best_plate.clone()), now_instant);
                         crate::metrics::on_vote_confirmed(camera_id);
 
                         let (x1, y1, x2, y2) = (
@@ -318,7 +385,7 @@ pub fn start_lpr_system(
 
                         let event = PlateEvent {
                             camera_id,
-                            plate,
+                            plate: best_plate,
                             raw_text: candidate.raw,
                             raw_scores: candidate.raw_scores,
                             confidence,
@@ -463,4 +530,39 @@ pub fn start_lpr_system(
             }
         }
     })
+}
+
+/// Jarak edit (Levenshtein) antar dua teks plat — dipakai untuk mengelompokkan
+/// hasil OCR yang mirip (1-2 huruf berbeda) sebagai kendaraan yang sama.
+fn plate_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+#[cfg(test)]
+mod dedupe_tests {
+    use super::plate_distance;
+
+    #[test]
+    fn distances_match_real_ocr_variants() {
+        // Varian nyata dari satu truk (POS 7 MASUK, 23:33)
+        assert!(plate_distance("B7673TDA", "B7673TCA") <= 2);
+        assert!(plate_distance("B7673TDA", "G7673TDA") <= 2);
+        assert!(plate_distance("B7673TDA", "B7473TDA") <= 2);
+        assert!(plate_distance("B7673TDA", "S7673TOA") <= 2);
+        // Plat berbeda tidak boleh dianggap sama
+        assert!(plate_distance("B7673TDA", "L5255T") > 2);
+        assert!(plate_distance("W3007CH", "B1234XYZ") > 2);
+        assert_eq!(plate_distance("W3007CH", "W3007CH"), 0);
+    }
 }

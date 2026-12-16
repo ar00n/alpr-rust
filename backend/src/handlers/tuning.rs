@@ -22,6 +22,7 @@ const KNOBS: &[Knob] = &[
     Knob { key: "PLATE_MIN_VOTES", default: 2.0, min: 1.0, max: 5.0 },
     Knob { key: "PLATE_VOTE_WINDOW_SECS", default: 5.0, min: 2.0, max: 30.0 },
     Knob { key: "PLATE_DEBOUNCE_SECS", default: 30.0, min: 5.0, max: 300.0 },
+    Knob { key: "PLATE_PASS_WINDOW_SECS", default: 12.0, min: 3.0, max: 60.0 },
     Knob { key: "UNCONFIRMED_MIN_CONFIDENCE", default: 0.85, min: 0.5, max: 0.99 },
 ];
 

@@ -12,6 +12,7 @@ type Tuning = {
   PLATE_MIN_VOTES: number;
   PLATE_VOTE_WINDOW_SECS: number;
   PLATE_DEBOUNCE_SECS: number;
+  PLATE_PASS_WINDOW_SECS: number;
   UNCONFIRMED_MIN_CONFIDENCE: number;
   STORE_UNCONFIRMED: boolean;
   PLATE_REQUIRE_DIGITS: boolean;
@@ -147,6 +148,17 @@ export default function TuningSettings() {
           step={5}
           hint="Mencegah satu kendaraan tercatat berkali-kali. Perpanjang bila kendaraan antre lama di depan kamera."
           onCommit={(v) => set({ PLATE_DEBOUNCE_SECS: v })}
+        />
+
+        <Row
+          label="Satu kendaraan = satu catatan (gabung bacaan mirip)"
+          display={`${data.PLATE_PASS_WINDOW_SECS} detik`}
+          value={data.PLATE_PASS_WINDOW_SECS}
+          min={3}
+          max={60}
+          step={1}
+          hint="Dalam rentang ini, bacaan plat yang mirip (beda 1–2 huruf, mis. B7673TDA vs G7673TDA) dianggap kendaraan yang sama sehingga tidak tercatat berulang. Perpanjang bila satu truk masih tercatat 2–3 kali."
+          onCommit={(v) => set({ PLATE_PASS_WINDOW_SECS: v })}
         />
 
         <div className="space-y-3 rounded-md border p-3">
