@@ -391,6 +391,7 @@ fine-tune dengan gambar dari kamera sendiri (lihat `tools/`).
 | `tools/train_plate.py` | Fine-tune YOLO + export ONNX (`nms=True`) |
 | `tools/synth_ocr_dataset.py` | Generator dataset OCR sintetis plat RI (font di `tools/fonts/`) — lihat `docs/TRAIN_OCR.md` |
 | `tools/ocr_train/` | Notebook Colab T4 (`colab_train_ocr.ipynb`), `build_colab_dataset.py` (gabung sintetis + crop asli), `export_onnx.py` (export ONNX terverifikasi) |
+| `tools/benchmark_runtime.sh` | Sampling berulang health/latency/drop untuk menentukan bottleneck sebelum upgrade hardware |
 
 Contoh menjalankan probe:
 
@@ -399,6 +400,15 @@ docker run --rm -v "$PWD:/app" -v "$PWD/backend/models:/models:ro" \
   -v "/path/ke/frames:/frames:ro" -v "$PWD/probe_out:/out" python:3.12-slim bash -c \
   "pip install -q onnxruntime pillow numpy && python /app/tools/probe_plate.py --frames /frames"
 ```
+
+Benchmark runtime sebelum mengganti hardware:
+
+```bash
+DURATION_SECS=60 INTERVAL_SECS=5 ./tools/benchmark_runtime.sh
+```
+
+Benchmark ini mengukur kesehatan kamera, drop frame, antrean inferensi, dan p95
+latency. Ia tidak mengukur akurasi OCR terhadap ground truth.
 
 ---
 
