@@ -414,7 +414,7 @@ pub fn start_lpr_system(
                         // kendaraan yang sama dalam pass_window dianggap duplikat.
                         if let Some((last_plate, at)) = pass_cache.get(&camera_id) {
                             if now_instant.duration_since(at).as_secs() < pass_window
-                                && plate_distance(&last_plate, &best_plate) <= 2
+                                && plate_distance(&last_plate, &plate) <= 2
                             {
                                 // Jendela geser: selama varian kendaraan yang sama masih
                                 // terlihat, ulur waktunya; event baru hanya setelah
@@ -424,8 +424,8 @@ pub fn start_lpr_system(
                                 continue;
                             }
                         }
-                        pass_cache.insert(camera_id, (best_plate.clone(), now_instant));
-                        debounce_cache.insert((camera_id, best_plate.clone()), now_instant);
+                        pass_cache.insert(camera_id, (plate.clone(), now_instant));
+                        debounce_cache.insert((camera_id, plate.clone()), now_instant);
                         crate::metrics::on_vote_confirmed(camera_id);
 
                         let (x1, y1, x2, y2) = (
@@ -435,9 +435,12 @@ pub fn start_lpr_system(
                             candidate.bbox.y2,
                         );
 
+                        // plate, raw, skor, confidence, bbox & crop harus dari kandidat
+                        // yang sama (frame saat ini). Sebelumnya `best_plate` dari frame
+                        // lain bisa berbeda -> baris tidak sinkron (plate != raw).
                         let event = PlateEvent {
                             camera_id,
-                            plate: best_plate,
+                            plate,
                             raw_text: candidate.raw,
                             raw_scores: candidate.raw_scores,
                             confidence,
