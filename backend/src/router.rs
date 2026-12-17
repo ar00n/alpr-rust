@@ -100,8 +100,6 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::list_corrections))
         .routes(routes!(handlers::delete_correction))
         .routes(routes!(handlers::clear_corrections))
-        .routes(routes!(handlers::list_char_corrections))
-        .routes(routes!(handlers::delete_char_correction))
         .routes(routes!(handlers::health::stats))
         .routes(routes!(handlers::diagnostics))
         .routes(routes!(
