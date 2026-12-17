@@ -167,8 +167,17 @@ pub async fn verify_plate(
                 .corrected_plate
                 .as_deref()
                 .ok_or_else(|| AppError::bad_request("Isi plat yang benar untuk koreksi"))?;
-            let normalized = crate::lpr::plate::normalize_plate(raw)
-                .ok_or_else(|| AppError::bad_request("Plat koreksi tidak berbentuk plat RI"))?;
+            // '?' harus lewat jalur pola; normalize_plate biasa akan membuang '?'.
+            let normalized = if raw.contains('?') {
+                crate::lpr::plate::normalize_plate_pattern(raw)
+            } else {
+                crate::lpr::plate::normalize_plate(raw)
+            }
+            .ok_or_else(|| {
+                    AppError::bad_request(
+                        "Plat koreksi tidak berbentuk plat RI (boleh pakai '?' untuk huruf/angka yang tidak yakin)",
+                    )
+                })?;
             Some(normalized)
         }
     };
@@ -186,7 +195,8 @@ pub async fn verify_plate(
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))?
         {
-            if &raw_plate != corrected_plate {
+            // Pola dengan '?' tidak dipakai untuk kamus belajar OCR (belum lengkap).
+            if !corrected_plate.contains('?') && &raw_plate != corrected_plate {
                 sqlx::query(
                     "INSERT INTO plate_corrections (raw, corrected, hits) VALUES (?, ?, 0) \
                      ON CONFLICT(raw) DO UPDATE SET corrected = excluded.corrected, \
@@ -300,6 +310,10 @@ pub async fn export_dataset(
                 None => continue,
             }
         };
+        // Label dengan '?' (tidak yakin) tidak boleh masuk dataset latih.
+        if label.contains('?') {
+            continue;
+        }
 
         csv.push_str(&format!(
             "{},{},{},{}

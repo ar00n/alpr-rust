@@ -221,6 +221,59 @@ pub fn normalize_plate_with(rule: &FormatRule, raw: &str) -> Option<String> {
 }
 
 
+
+/// Seperti `normalize_plate`, tetapi mengizinkan `?` sebagai tanda "tidak yakin".
+/// `?` boleh menggantikan huruf (prefix/suffix) atau angka (blok tengah); posisi
+/// dan panjang tetap harus berbentuk plat RI. Minimal 1 karakter diketahui.
+pub fn normalize_plate_pattern(raw: &str) -> Option<String> {
+    normalize_plate_pattern_with(&FormatRule::from_env(), raw)
+}
+
+pub fn normalize_plate_pattern_with(rule: &FormatRule, raw: &str) -> Option<String> {
+    let upper: String = raw
+        .chars()
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '?')
+        .collect();
+    if !upper.contains('?') {
+        return normalize_plate_with(rule, raw);
+    }
+    let n = upper.len();
+    if n < rule.min_len || n > rule.max_len {
+        return None;
+    }
+    let chars: Vec<char> = upper.chars().collect();
+    let known = chars.iter().filter(|&&c| c != '?').count();
+    if known == 0 {
+        return None;
+    }
+    for prefix in 1..=rule.prefix_max {
+        for digits in 1..=rule.digits_max {
+            let Some(suffix) = n.checked_sub(prefix + digits) else {
+                continue;
+            };
+            if suffix == 0 || suffix > rule.suffix_max {
+                continue;
+            }
+            let fit = chars.iter().enumerate().all(|(i, &c)| {
+                if c == '?' {
+                    return true;
+                }
+                let kind = if i < prefix || i >= prefix + digits {
+                    Kind::Letter
+                } else {
+                    Kind::Digit
+                };
+                fits(c, kind)
+            });
+            if fit {
+                return Some(chars.iter().collect());
+            }
+        }
+    }
+    None
+}
+
 /// LUT 256 entri untuk crop plat: invert plat gelap (teks putih di bg hitam)
 /// lalu percentile stretch 2%-98% supaya kontras kuning/putih/hitam seragam.
 pub fn luma_lut(hist: &[u32; 256]) -> [u8; 256] {
@@ -288,6 +341,27 @@ mod tests {
 
     fn norm(raw: &str) -> Option<String> {
         normalize_plate(raw)
+    }
+
+    #[test]
+    fn wildcard_patterns_accepted() {
+        assert_eq!(
+            super::normalize_plate_pattern("L 809? UCE").as_deref(),
+            Some("L809?UCE")
+        );
+        assert_eq!(
+            super::normalize_plate_pattern("b 299? sgw").as_deref(),
+            Some("B299?SGW")
+        );
+        // tanpa '?' -> jalur normal biasa
+        assert_eq!(
+            super::normalize_plate_pattern("B 1234 XYZ").as_deref(),
+            Some("B1234XYZ")
+        );
+        // semua '?' atau pola mustahil -> ditolak
+        assert!(super::normalize_plate_pattern("??????").is_none());
+        assert!(super::normalize_plate_pattern("ABC?DEF").is_none());
+        assert!(super::normalize_plate_pattern("??").is_none());
     }
 
     #[test]

@@ -32,8 +32,17 @@ function layoutOf(text: string): { p: number; d: number; s: number } | null {
     for (let d = 1; d <= 4; d++) {
       const s = text.length - p - d;
       if (s < 1 || s > 3) continue;
-      const re = new RegExp(`^[A-Z]{${p}}\\d{${d}}[A-Z]{${s}}$`);
-      if (re.test(text)) return { p, d, s };
+      let ok = true;
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (c === '?') continue;
+        const isLetter = i < p || i >= p + d;
+        if (isLetter ? !/[A-Z]/.test(c) : !/[0-9]/.test(c)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return { p, d, s };
     }
   }
   return null;
@@ -88,7 +97,7 @@ export default function PlateCorrectDialog({
     if (!open || !plate) return;
     const initial = (plate.plate || '')
       .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
+      .replace(/[^A-Z0-9?]/g, '')
       .split('');
     setChars(initial);
     setError(null);
@@ -113,16 +122,16 @@ export default function PlateCorrectDialog({
     () =>
       (plate?.plate ?? '')
         .toUpperCase()
-        .replace(/[^A-Z0-9]/g, '')
+        .replace(/[^A-Z0-9?]/g, '')
         .split(''),
     [plate],
   );
 
   const { text: spaced, layout } = useMemo(() => formatSpaced(chars), [chars]);
-  const valid = Boolean(layout);
+  const valid = Boolean(layout) && chars.some((c) => c !== '?');
 
   const setCharAt = (i: number, value: string) => {
-    const ch = value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(-1);
+    const ch = value.toUpperCase().replace(/[^A-Z0-9?]/g, '').slice(-1);
     setChars((prev) => {
       const next = [...prev];
       if (!ch) {
@@ -135,14 +144,16 @@ export default function PlateCorrectDialog({
   };
 
   const onTextChange = (value: string) => {
-    setChars(value.toUpperCase().replace(/[^A-Z0-9]/g, '').split(''));
+    setChars(value.toUpperCase().replace(/[^A-Z0-9?]/g, '').split(''));
   };
 
   const save = async (mode: 'correct' | 'verify') => {
     if (!plate?.id) return;
     setError(null);
     if (mode === 'correct' && !valid) {
-      setError('Plat harus berbentuk: 1–2 huruf + 1–4 angka + 1–3 huruf');
+      setError(
+        "Plat harus berbentuk: 1–2 huruf + 1–4 angka + 1–3 huruf (boleh '?' untuk yang tidak yakin)",
+      );
       return;
     }
     setBusy(mode);
@@ -270,11 +281,17 @@ export default function PlateCorrectDialog({
             <Input
               value={chars.join('')}
               onChange={(e) => onTextChange(e.target.value)}
-              placeholder="mis. B1234XYZ"
+              placeholder="mis. B1234XYZ atau B299?SGW"
               className="font-mono uppercase"
               autoComplete="off"
               spellCheck={false}
             />
+            <p className="text-[11px] text-muted-foreground">
+              Pakai <code className="rounded bg-muted px-1">?</code> untuk huruf/angka yang tidak
+              yakin (mis. <span className="font-mono">L 809? UCE</span>). Koreksi berpola{' '}
+              <code className="rounded bg-muted px-1">?</code> tetap disimpan &amp; dilindungi dari
+              pembersihan, tetapi tidak dipakai untuk kamus belajar OCR / dataset latih.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
@@ -284,7 +301,8 @@ export default function PlateCorrectDialog({
             </div>
             {!valid && chars.length > 0 && (
               <p className="text-xs text-destructive">
-                Harus berbentuk 1–2 huruf + 1–4 angka + 1–3 huruf
+                Harus berbentuk 1–2 huruf + 1–4 angka + 1–3 huruf (boleh '?' untuk yang tidak
+                yakin)
               </p>
             )}
           </div>
