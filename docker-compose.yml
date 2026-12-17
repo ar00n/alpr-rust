@@ -34,6 +34,9 @@ services:
       # engine LPR: rust (default) atau fastalpr (sidecar Python/ONNX)
       - LPR_ENGINE=${LPR_ENGINE:-rust}
       - FASTALPR_URL=${FASTALPR_URL:-http://alpr-ocr:8000}
+      # service pelatihan OCR di host (GPU) + token opsional
+      - OCR_TRAINER_URL=${OCR_TRAINER_URL:-http://host.docker.internal:8890}
+      - OCR_TRAINER_TOKEN=${OCR_TRAINER_TOKEN:-}
       # watchdog RTSP & backoff reconnect
       - RTSP_STALE_WARNING_SECS=${RTSP_STALE_WARNING_SECS:-15}
       - RTSP_STALE_RESTART_SECS=${RTSP_STALE_RESTART_SECS:-30}

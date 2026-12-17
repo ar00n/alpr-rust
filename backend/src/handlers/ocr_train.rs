@@ -11,14 +11,23 @@ fn trainer_url() -> String {
     crate::config::get("OCR_TRAINER_URL").unwrap_or_else(|| "http://host.docker.internal:8890".to_string())
 }
 
+fn trainer_token() -> Option<String> {
+    crate::config::get("OCR_TRAINER_TOKEN")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 async fn call_trainer(method: reqwest::Method, path: &str) -> Result<Value, AppError> {
     let url = format!("{}{}", trainer_url().trim_end_matches('/'), path);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| AppError::internal(e.to_string()))?;
-    let resp = client
-        .request(method, &url)
+    let mut req = client.request(method, &url);
+    if let Some(t) = trainer_token() {
+        req = req.header("X-Trainer-Token", t);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| AppError::bad_request(format!("Service trainer host tidak bisa dihubungi ({}): {e}", url)))?;
@@ -159,8 +168,12 @@ pub async fn ocr_train_install(
         .build()
         .map_err(|e| AppError::internal(e.to_string()))?;
 
-    let onnx = client
-        .get(format!("{}/model/onnx", base.trim_end_matches('/')))
+    let tok = trainer_token();
+    let mut req_onnx = client.get(format!("{}/model/onnx", base.trim_end_matches('/')));
+    if let Some(t) = tok.clone() {
+        req_onnx = req_onnx.header("X-Trainer-Token", t);
+    }
+    let onnx = req_onnx
         .send()
         .await
         .map_err(|e| AppError::bad_request(format!("Gagal menghubungi trainer host: {e}")))?
@@ -170,8 +183,11 @@ pub async fn ocr_train_install(
         .await
         .map_err(|e| AppError::bad_request(format!("Gagal baca ONNX: {e}")))?;
 
-    let dict = client
-        .get(format!("{}/model/dict", base.trim_end_matches('/')))
+    let mut req_dict = client.get(format!("{}/model/dict", base.trim_end_matches('/')));
+    if let Some(t) = tok {
+        req_dict = req_dict.header("X-Trainer-Token", t);
+    }
+    let dict = req_dict
         .send()
         .await
         .map_err(|e| AppError::bad_request(format!("Gagal menghubungi trainer host: {e}")))?
@@ -188,16 +204,48 @@ pub async fn ocr_train_install(
         )));
     }
 
+    save_and_activate(&state, &onnx, &dict).await
+}
+
+async fn save_and_activate(
+    state: &AppState,
+    onnx: &[u8],
+    dict: &[u8],
+) -> Result<Json<Value>, AppError> {
+    if onnx.len() < 1_000_000 {
+        return Err(AppError::bad_request(format!(
+            "File ONNX terlalu kecil ({} bytes) — bukan model yang valid",
+            onnx.len()
+        )));
+    }
+    let dict_text = String::from_utf8_lossy(dict);
+    let dict_lines: Vec<&str> = dict_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if dict_lines.len() < 30
+        || dict_lines.len() > 64
+        || dict_lines
+            .iter()
+            .any(|l| l.chars().count() != 1 || !l.chars().all(|c| c.is_ascii_alphanumeric()))
+    {
+        return Err(AppError::bad_request(format!(
+            "Kamus (dict) tidak valid: harus 30-64 baris, satu karakter alfanumerik per baris (sekarang {} baris)",
+            dict_lines.len()
+        )));
+    }
+
     let model_dir = std::path::Path::new("/app/data/models");
     tokio::fs::create_dir_all(model_dir)
         .await
         .map_err(|e| AppError::internal(format!("Gagal buat folder model: {e}")))?;
     let onnx_path = model_dir.join("rec_plat.onnx");
     let dict_path = model_dir.join("charset_nospace.txt");
-    tokio::fs::write(&onnx_path, &onnx)
+    tokio::fs::write(&onnx_path, onnx)
         .await
         .map_err(|e| AppError::internal(format!("Gagal simpan ONNX: {e}")))?;
-    tokio::fs::write(&dict_path, &dict)
+    tokio::fs::write(&dict_path, dict)
         .await
         .map_err(|e| AppError::internal(format!("Gagal simpan dict: {e}")))?;
 
@@ -217,10 +265,10 @@ pub async fn ocr_train_install(
     crate::config::set_override("PLATE_OCR_MODEL", Some(&onnx_path.to_string_lossy()));
     crate::config::set_override("PLATE_OCR_DICT", Some(&dict_path.to_string_lossy()));
     tracing::info!(
-        "[OCR-TRAIN] model baru dipasang: {} ({} KB) + dict {} bytes",
+        "[OCR-TRAIN] model baru dipasang: {} ({} KB) + dict {} baris",
         onnx_path.display(),
         onnx.len() / 1024,
-        dict.len()
+        dict_lines.len()
     );
     schedule_restart().await;
     Ok(Json(json!({
@@ -230,6 +278,40 @@ pub async fn ocr_train_install(
         "dict_path": dict_path.to_string_lossy(),
         "restarting": true
     })))
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct UploadModelPayload {
+    /// Isi file .onnx di-encode base64 (maks ~25 MB).
+    pub onnx_base64: String,
+    /// Isi file kamus (charset_nospace.txt): satu karakter per baris.
+    pub dict: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ocr-train/upload-model",
+    request_body = UploadModelPayload,
+    responses(
+        (status = 200, description = "Model ONNX + dict dari komputer pengguna terpasang; backend restart otomatis"),
+        (status = 400, description = "File tidak valid (ONNX terlalu kecil / dict salah)", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "OCR Training"
+)]
+/// Pasang model hasil training yang diunggah langsung dari browser (untuk deployment
+/// cloud / tanpa service trainer di host).
+pub async fn ocr_train_upload_model(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<UploadModelPayload>,
+) -> Result<Json<Value>, AppError> {
+    use base64::Engine;
+    let onnx = base64::engine::general_purpose::STANDARD
+        .decode(payload.onnx_base64.trim())
+        .map_err(|_| AppError::bad_request("File ONNX (base64) tidak valid"))?;
+    save_and_activate(&state, &onnx, payload.dict.as_bytes()).await
 }
 
 #[utoipa::path(

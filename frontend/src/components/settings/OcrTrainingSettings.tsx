@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { GraduationCap, Loader2, Play, Square, PackageCheck, AlertTriangle, Upload, RotateCcw } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -80,6 +81,27 @@ export default function OcrTrainingSettings() {
     onSuccess: () => setTimeout(invalidate, 9000),
   });
 
+  // Unggah model dari komputer pengguna (untuk cloud / tanpa trainer host)
+  const [onnxFile, setOnnxFile] = useState<File | null>(null);
+  const [dictFile, setDictFile] = useState<File | null>(null);
+  const upload = useMutation({
+    mutationFn: async () => {
+      if (!onnxFile || !dictFile) throw new Error('Pilih file model .onnx dan file dict (.txt) dulu');
+      const onnx_base64 = await new Promise<string>((resolve, reject) => {
+        const rd = new FileReader();
+        rd.onload = () => resolve(String(rd.result).split(',')[1] ?? '');
+        rd.onerror = () => reject(rd.error);
+        rd.readAsDataURL(onnxFile);
+      });
+      const dict = await dictFile.text();
+      return AXIOS_INSTANCE.post<{ message?: string }>('/api/ocr-train/upload-model', {
+        onnx_base64,
+        dict,
+      }).then((r) => r.data);
+    },
+    onSuccess: () => setTimeout(invalidate, 9000),
+  });
+
   const state = data?.state ?? 'idle';
   const running = state === 'running';
   const exporting = state === 'exporting';
@@ -89,7 +111,8 @@ export default function OcrTrainingSettings() {
     data?.epoch_total && data.epoch_total > 0
       ? Math.min(100, Math.round(((data.epoch ?? 0) / data.epoch_total) * 100))
       : 0;
-  const actionError = start.error || stop.error || exportOnnx.error || install.error || uninstall.error;
+  const actionError =
+    start.error || stop.error || exportOnnx.error || install.error || uninstall.error;
 
   return (
     <Card>
@@ -335,6 +358,67 @@ export default function OcrTrainingSettings() {
             )}
           </>
         )}
+
+        {/* Unggah model dari komputer ini — selalu tersedia (termasuk saat trainer host mati / cloud) */}
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm font-medium">Unggah model dari komputer ini (.onnx + dict)</p>
+          <p className="text-xs text-muted-foreground">
+            Jalur alternatif bila <b>service trainer host tidak dipakai</b> (mis. dashboard di
+            cloud/VPS, atau hasil training dari komputer lain): pilih file{' '}
+            <code>rec_plat.onnx</code> dan <code>charset_nospace.txt</code>. Backend menyimpan ke{' '}
+            <code>/app/data/models</code>, menyimpan setelan, lalu restart otomatis.
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <label className="flex flex-1 items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
+              <span className="w-10 shrink-0 text-muted-foreground">Model</span>
+              <input
+                type="file"
+                accept=".onnx"
+                onChange={(e) => setOnnxFile(e.target.files?.[0] ?? null)}
+                className="w-full text-xs"
+              />
+            </label>
+            <label className="flex flex-1 items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
+              <span className="w-10 shrink-0 text-muted-foreground">Dict</span>
+              <input
+                type="file"
+                accept=".txt"
+                onChange={(e) => setDictFile(e.target.files?.[0] ?? null)}
+                className="w-full text-xs"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              disabled={!onnxFile || !dictFile || upload.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Unggah & pasang model ini ke backend? Backend akan restart otomatis (~5-10 detik).',
+                  )
+                ) {
+                  upload.mutate();
+                }
+              }}
+            >
+              {upload.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4" />
+              )}
+              Unggah &amp; pasang model
+            </Button>
+            {upload.data?.message && (
+              <span className="text-xs text-emerald-600 dark:text-emerald-400">{upload.data.message}</span>
+            )}
+            {upload.error && (
+              <span className="text-xs text-destructive">{getErrorMessage(upload.error)}</span>
+            )}
+          </div>
+        </div>
       </CardContent>
     </Card>
   );

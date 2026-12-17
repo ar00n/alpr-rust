@@ -1,4 +1,4 @@
-use axum::{http::HeaderValue, middleware, Router};
+use axum::{extract::DefaultBodyLimit, http::HeaderValue, middleware, Router};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -118,7 +118,9 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::ocr_train_stop))
         .routes(routes!(handlers::ocr_train_export))
         .routes(routes!(handlers::ocr_train_install))
+        .routes(routes!(handlers::ocr_train_upload_model))
         .routes(routes!(handlers::ocr_train_uninstall))
+        .layer(DefaultBodyLimit::max(26 * 1024 * 1024))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

@@ -235,6 +235,15 @@ def status() -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _allowed(self) -> bool:
+        token = getattr(ARGS, "token", None)
+        if not token:
+            return True
+        if self.headers.get("X-Trainer-Token") == token:
+            return True
+        self._send(401, {"error": "token trainer salah / tidak ada (header X-Trainer-Token)"})
+        return False
+
     def _send(self, code: int, obj: dict):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
@@ -256,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):  # noqa: N802
+        if not self._allowed():
+            return
         if self.path.startswith("/status"):
             self._send(200, status())
         elif self.path.startswith("/model/onnx"):
@@ -266,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
+        if not self._allowed():
+            return
         n = int(self.headers.get("content-length", 0) or 0)
         if n:
             self.rfile.read(n)
@@ -307,6 +320,8 @@ def main():
     ap.add_argument("--dict", default=None)
     ap.add_argument("--export-script", default=str(Path(__file__).resolve().parent / "export_onnx.py"))
     ap.add_argument("--no-autostart", action="store_true")
+    ap.add_argument("--token", default=os.environ.get("OCR_TRAINER_TOKEN", ""),
+                    help="wajibkan header X-Trainer-Token (kosong = tanpa auth, hanya untuk localhost)")
     ARGS = ap.parse_args()
     wd = Path(ARGS.workdir)
     ARGS.paddleocr_dir = ARGS.paddleocr_dir or str(wd / "PaddleOCR")
@@ -315,7 +330,7 @@ def main():
     ARGS.out_onnx = ARGS.out_onnx or str(wd / "rec_plat.onnx")
     ARGS.dict = ARGS.dict or str(wd / "dataset_ocr" / "charset_nospace.txt")
 
-    print(f"trainer server di http://{ARGS.host}:{ARGS.port} | workdir={ARGS.workdir}", flush=True)
+    print(f"trainer server di http://{ARGS.host}:{ARGS.port} | workdir={ARGS.workdir} | auth={'token' if ARGS.token else 'TIDAK ADA'}", flush=True)
     if not ARGS.no_autostart and not model_ready():
         code, obj = start_training()
         print("autostart:", obj.get("message"), flush=True)

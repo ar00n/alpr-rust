@@ -180,3 +180,15 @@ docker run --rm -v "$PWD:/app" -v "$PWD/backend/models:/models:ro" python:3.12-s
 3. `docker compose restart backend`, lalu pantau **Diagnostics → Alur Deteksi**
    (`normalization_rejected`, `plate_candidates`) dan hasil History beberapa hari.
 4. Rollback: kembalikan env ke model lama — tidak ada migrasi data.
+
+### Keamanan & akses dari PC lain
+
+- `trainer_server.py` sebaiknya dijalankan dengan token: `--token <acak>` (atau env
+  `OCR_TRAINER_TOKEN`); backend mengirim header `X-Trainer-Token` dari env
+  `OCR_TRAINER_TOKEN` (sudah didukung di `docker-compose.yml`). Tanpa token, siapa pun di
+  LAN bisa memulai/menghentikan training.
+- Dashboard boleh dibuka dari PC lain (`http://<IP-server>:8888`) atau di belakang tunnel:
+  browser hanya bicara ke backend; backend yang menghubungi trainer di host.
+- Bila backend dipindah ke cloud/VPS tanpa GPU host: pakai tombol **"Unggah model dari
+  komputer ini"** di Settings → Pelatihan Model OCR (unggah `rec_plat.onnx` +
+  `charset_nospace.txt`), atau arahkan `OCR_TRAINER_URL` ke trainer di PC GPU lain.
