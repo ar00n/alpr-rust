@@ -9,6 +9,7 @@ import { useMjpegStream } from '@/src/hooks/useMjpegStream';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import { useBranding } from '@/lib/branding';
 import RoiOverlay from './RoiOverlay';
+import ScanOverlay from './scan-overlay';
 
 /**
  * Halaman kios untuk layar di lokasi: stream kamera + plat terakhir per kamera.
@@ -185,6 +186,18 @@ function DisplayTile({
               excludePolygons={camera.exclude_polygons}
             />
           )}
+
+        {status === 'connected' && (
+          <ScanOverlay
+            roi={camera.roi}
+            detectionKey={
+              plates[0]
+                ? `${plates[0].timestamp}|${plates[0].id ?? plates[0].plate}`
+                : null
+            }
+            plate={plates[0]?.plate}
+          />
+        )}
 
         {zoom && camera.roi && status === 'connected' && (
           <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">

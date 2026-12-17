@@ -6,6 +6,32 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@keyframes alpr-scan-beam {
+    0%, 100% { transform: translateY(0); opacity: 0.35; }
+    50% { transform: translateY(calc(100% - 2px)); opacity: 1; }
+}
+
+@keyframes alpr-scan-detected {
+    0% { opacity: 0.45; transform: scale(0.985); }
+    35% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0.8; transform: scale(1); }
+}
+
+.scan-beam {
+    animation: alpr-scan-beam 2.4s ease-in-out infinite;
+}
+
+.scan-detected {
+    animation: alpr-scan-detected 1.8s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .scan-beam,
+    .scan-detected {
+        animation: none;
+    }
+}
+
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Inter Variable', sans-serif;

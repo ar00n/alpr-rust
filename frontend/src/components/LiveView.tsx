@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,6 +7,9 @@ import type { PlateRead } from '@/lib/rust_api/schema';
 import { useMjpegStream } from '@/src/hooks/useMjpegStream';
 import { useCameras, type Camera as CameraModel } from '@/lib/cameras';
 import RoiOverlay from './RoiOverlay';
+import ScanOverlay from './scan-overlay';
+
+type PlateReadEx = PlateRead & { camera_id?: number | null };
 
 interface LiveViewProps {
   recentPlates: PlateRead[];
@@ -20,11 +23,13 @@ function CameraTile({
   maximized = false,
   showOverlay = true,
   onToggleMaximize,
+  latestDetection,
 }: {
   camera: CameraModel;
   maximized?: boolean;
   showOverlay?: boolean;
   onToggleMaximize?: () => void;
+  latestDetection?: PlateReadEx;
 }) {
   const frameAge = camera.last_frame_age_secs ?? null;
   const staleFrames = camera.running && frameAge !== null && frameAge > 10;
@@ -121,6 +126,18 @@ function CameraTile({
           )}
 
           {status === 'connected' && (
+            <ScanOverlay
+              roi={camera.roi}
+              detectionKey={
+                latestDetection
+                  ? `${latestDetection.timestamp}|${latestDetection.id ?? latestDetection.plate}`
+                  : null
+              }
+              plate={latestDetection?.plate}
+            />
+          )}
+
+          {status === 'connected' && (
             <div className="absolute top-3 right-3 flex items-center gap-2 pointer-events-none">
               <span className="relative flex h-3 w-3">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
@@ -154,6 +171,14 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
   };
 
   const focusedCamera = cameras?.find((c) => c.id === focusedId) ?? null;
+  const latestByCamera = useMemo(() => {
+    const map = new Map<number, PlateReadEx>();
+    for (const plate of recentPlates as PlateReadEx[]) {
+      if (plate.camera_id == null || map.has(plate.camera_id)) continue;
+      map.set(plate.camera_id, plate);
+    }
+    return map;
+  }, [recentPlates]);
 
   // Esc untuk keluar dari mode besar (seperti NVR)
   useEffect(() => {
@@ -200,6 +225,7 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
               camera={focusedCamera}
               maximized
               showOverlay={showOverlay}
+              latestDetection={latestByCamera.get(focusedCamera.id)}
               onToggleMaximize={() => setFocusedId(null)}
             />
             <p className="text-center text-xs text-slate-400">
@@ -215,6 +241,7 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
                   key={camera.id}
                   camera={camera}
                   showOverlay={showOverlay}
+                  latestDetection={latestByCamera.get(camera.id)}
                   onToggleMaximize={() => setFocusedId(camera.id)}
                 />
               ))}
