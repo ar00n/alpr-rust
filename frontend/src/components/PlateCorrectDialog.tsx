@@ -1,0 +1,336 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Loader2, Check, X, PencilLine } from 'lucide-react';
+
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { useGetSnapshot } from '@/lib/rust_api/schema';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
+import { getErrorMessage } from '@/src/main';
+
+export interface CorrectablePlate {
+  id?: number | null;
+  plate: string;
+  confidence?: number;
+  plate_raw?: string | null;
+  raw_scores?: string | null;
+  plate_crop?: string | null;
+  snapshot_image?: string | null;
+}
+
+/** Split layout RI (prefix huruf, blok angka, suffix huruf) — sama dengan backend. */
+function layoutOf(text: string): { p: number; d: number; s: number } | null {
+  for (let p = 1; p <= 2; p++) {
+    for (let d = 1; d <= 4; d++) {
+      const s = text.length - p - d;
+      if (s < 1 || s > 3) continue;
+      const re = new RegExp(`^[A-Z]{${p}}\\d{${d}}[A-Z]{${s}}$`);
+      if (re.test(text)) return { p, d, s };
+    }
+  }
+  return null;
+}
+
+function formatSpaced(chars: string[]): { text: string; layout: ReturnType<typeof layoutOf> } {
+  const joined = chars.join('');
+  const layout = layoutOf(joined);
+  if (!layout) return { text: joined, layout: null };
+  const { p, d, s } = layout;
+  return {
+    text: `${joined.slice(0, p)} ${joined.slice(p, p + d)} ${joined.slice(p + d, p + d + s)}`,
+    layout,
+  };
+}
+
+/** Ambil skor per karakter dari raw_scores (selaras dengan plate_raw alfanumerik). */
+function parseRawScores(plate: CorrectablePlate): number[] {
+  let scores: number[] = [];
+  try {
+    const parsed = JSON.parse(plate.raw_scores ?? '[]');
+    if (Array.isArray(parsed)) scores = parsed.map(Number);
+  } catch {
+    scores = [];
+  }
+  const rawChars = (plate.plate_raw ?? '')
+    .split('')
+    .filter((c) => /[A-Za-z0-9]/.test(c));
+  if (rawChars.length !== scores.length) return [];
+  const norm = plate.plate.split('');
+  if (rawChars.length !== norm.length) return [];
+  if (rawChars.some((c, i) => c.toUpperCase() !== norm[i])) return [];
+  return scores;
+}
+
+export default function PlateCorrectDialog({
+  plate,
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  plate: CorrectablePlate | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDone?: () => void;
+}) {
+  const [chars, setChars] = useState<string[]>([]);
+  const [busy, setBusy] = useState<'correct' | 'verify' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !plate) return;
+    const initial = (plate.plate || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .split('');
+    setChars(initial);
+    setError(null);
+    setBusy(null);
+  }, [open, plate?.id, plate?.plate]);
+
+  const snapshotName = plate?.plate_crop || plate?.snapshot_image || '';
+  const { data: image, isLoading: imageLoading } = useGetSnapshot(snapshotName);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!image) {
+      setImageUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(image);
+    setImageUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
+
+  const scores = useMemo(() => (plate ? parseRawScores(plate) : []), [plate]);
+  const original = useMemo(
+    () =>
+      (plate?.plate ?? '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .split(''),
+    [plate],
+  );
+
+  const { text: spaced, layout } = useMemo(() => formatSpaced(chars), [chars]);
+  const valid = Boolean(layout);
+
+  const setCharAt = (i: number, value: string) => {
+    const ch = value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(-1);
+    setChars((prev) => {
+      const next = [...prev];
+      if (!ch) {
+        next.splice(i, 1); // kosongkan = hapus karakter
+      } else {
+        next[i] = ch;
+      }
+      return next;
+    });
+  };
+
+  const onTextChange = (value: string) => {
+    setChars(value.toUpperCase().replace(/[^A-Z0-9]/g, '').split(''));
+  };
+
+  const save = async (mode: 'correct' | 'verify') => {
+    if (!plate?.id) return;
+    setError(null);
+    if (mode === 'correct' && !valid) {
+      setError('Plat harus berbentuk: 1–2 huruf + 1–4 angka + 1–3 huruf');
+      return;
+    }
+    setBusy(mode);
+    try {
+      await AXIOS_INSTANCE.patch(`/api/history/${plate.id}/verify`, {
+        correct: mode === 'verify',
+        corrected_plate: mode === 'correct' ? spaced : null,
+      });
+      onDone?.();
+      onOpenChange(false);
+    } catch (err) {
+      setError(getErrorMessage(err) || 'Gagal menyimpan koreksi');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const tileClass = (i: number) => {
+    const edited = chars[i] !== original[i] || chars.length !== original.length;
+    if (edited) return 'border-amber-500 bg-amber-500/10';
+    const sc = scores[i];
+    if (typeof sc === 'number' && sc < 0.7) return 'border-red-400/80 bg-red-500/10';
+    if (typeof sc === 'number' && sc < 0.85) return 'border-orange-400/60 bg-orange-500/5';
+    return 'border-border';
+  };
+
+  const tile = (i: number) => (
+    <div key={`tile-${i}`} className="flex flex-col items-center gap-0.5">
+      <Input
+        value={chars[i] ?? ''}
+        onChange={(e) => setCharAt(i, e.target.value)}
+        maxLength={1}
+        aria-label={`Karakter ke-${i + 1}`}
+        title={
+          typeof scores[i] === 'number'
+            ? `OCR yakin ${(scores[i] * 100).toFixed(0)}%`
+            : undefined
+        }
+        className={`h-12 w-9 px-0 text-center font-mono text-2xl font-bold uppercase ${tileClass(i)}`}
+      />
+      {typeof scores[i] === 'number' && (
+        <span
+          className={`text-[9px] leading-none ${
+            scores[i] < 0.7 ? 'text-destructive' : 'text-muted-foreground'
+          }`}
+        >
+          {(scores[i] * 100).toFixed(0)}%
+        </span>
+      )}
+    </div>
+  );
+
+  const group = (from: number, to: number) => (
+    <div className="flex items-end gap-1" key={`grp-${from}-${to}`}>
+      {chars.slice(from, to).map((_, k) => tile(from + k))}
+    </div>
+  );
+
+  const tiles = layout
+    ? [
+        group(0, layout.p),
+        group(layout.p, layout.p + layout.d),
+        group(layout.p + layout.d, chars.length),
+      ]
+    : [group(0, chars.length)];
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
+      <DialogContent className="sm:max-w-xl max-h-[92vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <PencilLine className="h-4 w-4" /> Koreksi plat
+          </DialogTitle>
+          <DialogDescription>
+            Periksa gambar plat, betulkan per bagian (huruf kiri / angka tengah / huruf kanan).
+            Setiap koreksi juga dipakai untuk belajar OCR berikutnya.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3">
+          <div className="flex min-h-24 items-center justify-center overflow-hidden rounded-lg border bg-slate-950 p-2">
+            {imageUrl ? (
+              <img
+                src={imageUrl}
+                alt="Crop plat"
+                className="max-h-44 w-auto max-w-full rounded object-contain"
+              />
+            ) : (
+              <span className="text-xs text-slate-500">
+                {imageLoading || snapshotName ? 'Memuat gambar…' : 'Tidak ada gambar crop'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>
+              OCR:{' '}
+              <span className="font-mono font-semibold text-foreground">
+                {plate?.plate_raw || plate?.plate}
+              </span>
+            </span>
+            {typeof plate?.confidence === 'number' && (
+              <Badge variant="secondary" className="text-[10px]">
+                yakin {(plate.confidence * 100).toFixed(0)}%
+              </Badge>
+            )}
+            <span className="text-[11px]">huruf/angka merah = OCR kurang yakin</span>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-muted-foreground">Per bagian (klik & ubah)</p>
+            <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-muted/30 p-3">
+              {chars.length === 0 ? (
+                <span className="text-xs text-muted-foreground">(kosong)</span>
+              ) : (
+                tiles
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-muted-foreground">
+              Teks lengkap (bisa juga diketik / untuk menambah–menghapus karakter)
+            </p>
+            <Input
+              value={chars.join('')}
+              onChange={(e) => onTextChange(e.target.value)}
+              placeholder="mis. B1234XYZ"
+              className="font-mono uppercase"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+            <div>
+              <p className="text-[11px] text-muted-foreground">Hasil tersimpan sebagai</p>
+              <p className="font-mono text-2xl font-bold tracking-wider">{spaced || '—'}</p>
+            </div>
+            {!valid && chars.length > 0 && (
+              <p className="text-xs text-destructive">
+                Harus berbentuk 1–2 huruf + 1–4 angka + 1–3 huruf
+              </p>
+            )}
+          </div>
+
+          {error && <p className="text-xs text-destructive">{error}</p>}
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={busy !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            Batal
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="gap-1 text-emerald-600"
+            disabled={busy !== null}
+            onClick={() => save('verify')}
+            title="Plat OCR sudah benar, tidak perlu koreksi"
+          >
+            {busy === 'verify' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Check className="h-4 w-4" />
+            )}
+            Tandai Benar
+          </Button>
+          <Button
+            type="button"
+            className="gap-1"
+            disabled={busy !== null || !valid}
+            onClick={() => save('correct')}
+          >
+            {busy === 'correct' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <X className="h-4 w-4" />
+            )}
+            Simpan Koreksi
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

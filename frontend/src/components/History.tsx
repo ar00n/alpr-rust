@@ -17,6 +17,7 @@ import {
 import type { PlateRead } from '@/lib/rust_api/schema';
 import { useGetSnapshot } from '@/lib/rust_api/schema';
 import { useCameras } from '@/lib/cameras';
+import PlateCorrectDialog from './PlateCorrectDialog';
 import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { Check, X, Download, CheckCircle2, XCircle } from 'lucide-react';
 
@@ -80,6 +81,7 @@ function VerifyCell({
 }) {
   const verified = plate.is_correct !== null && plate.is_correct !== undefined;
   const [busy, setBusy] = useState(false);
+  const [correctOpen, setCorrectOpen] = useState(false);
 
   if (verified) {
     return (
@@ -95,16 +97,10 @@ function VerifyCell({
     );
   }
 
-  const run = async (correct: boolean) => {
-    let corrected: string | undefined;
-    if (!correct) {
-      const input = window.prompt('Plat yang benar (mis. B 1234 XYZ):', plate.plate);
-      if (!input) return;
-      corrected = input;
-    }
+  const markCorrect = async () => {
     setBusy(true);
     try {
-      await verifyPlate(plate.id as number, correct, corrected);
+      await verifyPlate(plate.id as number, true);
       onDone?.();
     } finally {
       setBusy(false);
@@ -112,26 +108,34 @@ function VerifyCell({
   };
 
   return (
-    <div className="flex items-center gap-1">
-      <Button
-        variant="outline"
-        size="sm"
-        className="h-7 gap-1 px-2 text-[11px] text-emerald-600"
-        disabled={busy}
-        onClick={() => run(true)}
-      >
-        <Check size={12} /> Benar
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        className="h-7 gap-1 px-2 text-[11px] text-destructive"
-        disabled={busy}
-        onClick={() => run(false)}
-      >
-        <X size={12} /> Koreksi
-      </Button>
-    </div>
+    <>
+      <div className="flex items-center gap-1">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1 px-2 text-[11px] text-emerald-600"
+          disabled={busy}
+          onClick={markCorrect}
+        >
+          <Check size={12} /> Benar
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1 px-2 text-[11px] text-destructive"
+          disabled={busy}
+          onClick={() => setCorrectOpen(true)}
+        >
+          <X size={12} /> Koreksi
+        </Button>
+      </div>
+      <PlateCorrectDialog
+        plate={plate}
+        open={correctOpen}
+        onOpenChange={setCorrectOpen}
+        onDone={onDone}
+      />
+    </>
   );
 }
 
