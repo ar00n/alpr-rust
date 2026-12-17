@@ -27,6 +27,35 @@ import sys
 from pathlib import Path
 
 
+def resolve_model(path: Path) -> Path:
+    """Terima path best_accuracy / best_accuracy.pdparams / latest / folder model."""
+    cands = [
+        path,
+        Path(str(path).replace(".pdparams", "")),
+        path / "best_accuracy",
+        path / "best_accuracy.pdparams",
+        path / "latest",
+        path / "latest.pdparams",
+        path / "best_model" / "model",
+        path / "best_model" / "model.pdparams",
+        path.with_name(path.name + ".pdparams"),
+    ]
+    for c in cands:
+        base = Path(str(c).replace(".pdparams", ""))
+        if (base.parent / (base.name + ".pdparams")).exists():
+            return base
+    listing = ""
+    if path.exists() and path.is_dir():
+        listing = " | isi folder: " + ", ".join(sorted(x.name for x in path.iterdir())[:12])
+    elif path.parent.exists():
+        listing = " | isi folder: " + ", ".join(sorted(x.name for x in path.parent.iterdir())[:12])
+    raise SystemExit(
+        f"Model hasil training tidak ditemukan di {path} (dicari juga best_accuracy/latest/"
+        f"best_model).{listing} — pastikan sel training selesai minimal sampai evaluasi pertama "
+        f"(best_accuracy) atau pakai /content/out_ocr/latest."
+    )
+
+
 def find_infer_files(d: Path) -> tuple[Path, Path]:
     for cand in [d, d / "inference"]:
         md = cand / "inference.pdmodel"
@@ -49,11 +78,10 @@ def main() -> None:
 
     por = Path(args.paddleocr_dir).resolve()
     cfg = Path(args.config).resolve()
-    model = Path(args.model).resolve()
+    model = resolve_model(Path(args.model).resolve())
     infer = Path(args.infer_dir).resolve()
     out = Path(args.out).resolve()
-    if str(model).endswith(".pdparams"):
-        model = Path(str(model).replace(".pdparams", ""))
+    print(f"[0/3] model: {model}.pdparams")
 
     env = os.environ.copy()
     env.setdefault("FLAGS_use_mkldnn", "0")
