@@ -104,6 +104,10 @@ pub fn start_lpr_system(
         // Kamus koreksi hasil belajar dari koreksi manusia (dimuat ulang tiap 5 dtk).
         let mut corrections: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
+        // Aturan per karakter: (kelas 'L'/'D', char salah) -> char benar.
+        let mut char_rules: std::collections::HashMap<(char, char), char> =
+            std::collections::HashMap::new();
+        let format_rule = crate::lpr::plate::FormatRule::from_env();
         let mut corrections_at = std::time::Instant::now() - Duration::from_secs(60);
 
         let rt = tokio::runtime::Handle::current();
@@ -130,6 +134,42 @@ pub fn start_lpr_system(
                     .fetch_all(&db_pool_corr),
                 ) {
                     corrections = rows.into_iter().collect();
+                }
+                // Aturan per karakter: hanya yang sudah terbukti (>= min_hits dan
+                // dominan >= 80% di antara koreksi untuk huruf salah yang sama).
+                let min_hits = crate::config::u32_var("CHAR_CORRECTION_MIN_HITS", 3).max(1);
+                if let Ok(rows) = rt.block_on(
+                    sqlx::query_as::<_, (String, String, String, i64)>(
+                        "SELECT pos_class, raw_char, correct_char, hits FROM char_corrections",
+                    )
+                    .fetch_all(&db_pool_corr),
+                ) {
+                    let mut totals: std::collections::HashMap<(char, char), i64> =
+                        std::collections::HashMap::new();
+                    let mut parsed: Vec<(char, char, char, i64)> = Vec::new();
+                    for (pos_class, raw_char, correct_char, hits) in rows {
+                        let cls = match pos_class.as_str() {
+                            "letter" => 'L',
+                            "digit" => 'D',
+                            _ => continue,
+                        };
+                        let (Some(rc), Some(cc)) = (raw_char.chars().next(), correct_char.chars().next()) else {
+                            continue;
+                        };
+                        if rc == cc {
+                            continue;
+                        }
+                        *totals.entry((cls, rc)).or_insert(0) += hits;
+                        parsed.push((cls, rc, cc, hits));
+                    }
+                    let mut rules = std::collections::HashMap::new();
+                    for (cls, rc, cc, hits) in parsed {
+                        let total = totals.get(&(cls, rc)).copied().unwrap_or(hits);
+                        if hits >= min_hits as i64 && hits * 5 >= total * 4 {
+                            rules.insert((cls, rc), cc);
+                        }
+                    }
+                    char_rules = rules;
                 }
             }
 
@@ -244,6 +284,18 @@ pub fn start_lpr_system(
                                 fixed
                             }
                             None => raw_plate,
+                        };
+                        // Lapisan kedua: aturan koreksi per karakter (belajar dari koreksi).
+                        let plate = {
+                            let fixed = crate::lpr::plate::apply_char_rules(
+                                &format_rule,
+                                &plate,
+                                &char_rules,
+                            );
+                            if fixed != plate {
+                                tracing::info!("[LPR] kamus karakter: {} -> {}", plate, fixed);
+                            }
+                            fixed
                         };
                         if confidence < config_rx_w1.borrow().min_confidence {
                             crate::metrics::on_conf_rejected(camera_id);

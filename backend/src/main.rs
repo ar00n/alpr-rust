@@ -70,6 +70,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {}
         Err(e) => tracing::warn!("Gagal memuat pengaturan lanjutan: {}", e),
     }
+    if let Err(e) = handlers::backfill_char_corrections(&db).await {
+        tracing::warn!("Backfill pembelajaran karakter gagal: {:?}", e);
+    }
     let snapshot_dir = std::env::var("SNAPSHOT_DIR").unwrap_or_else(|_| "snapshots".to_string());
     std::fs::create_dir_all(&snapshot_dir).unwrap();
 

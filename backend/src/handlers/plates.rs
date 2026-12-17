@@ -197,6 +197,28 @@ pub async fn verify_plate(
                 .execute(&state.db)
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))?;
+
+                // Pembelajaran per karakter: sejajarkan plat salah dan plat benar,
+                // simpan pasangan substitusi per kelas posisi (huruf/angka).
+                let rule = crate::lpr::plate::FormatRule::from_env();
+                let mut pairs =
+                    crate::lpr::plate::extract_char_corrections(&rule, &raw_plate, corrected_plate);
+                pairs.sort();
+                pairs.dedup();
+                for (pos_class, raw_char, correct_char) in pairs {
+                    sqlx::query(
+                        "INSERT INTO char_corrections (pos_class, raw_char, correct_char, hits) \
+                         VALUES (?, ?, ?, 1) \
+                         ON CONFLICT(pos_class, raw_char, correct_char) DO UPDATE SET \
+                         hits = hits + 1, updated_at = CURRENT_TIMESTAMP",
+                    )
+                    .bind(&pos_class)
+                    .bind(raw_char.to_string())
+                    .bind(correct_char.to_string())
+                    .execute(&state.db)
+                    .await
+                    .map_err(|e| AppError::internal(e.to_string()))?;
+                }
             }
         }
     } else {
