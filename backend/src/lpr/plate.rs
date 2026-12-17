@@ -203,15 +203,20 @@ pub fn normalize_plate_with(rule: &FormatRule, raw: &str) -> Option<String> {
     // Validasi akhir: hasil HARUS benar-benar berbentuk plat RI. Tanpa ini teks
     // seperti "Trucks" (tanpa angka) lolos karena "1 koreksi" dianggap cukup
     // padahal to_digit('U') tidak mengubah apa pun.
+    // Aturan tambahan plat RI: blok angka tidak pernah diawali '0'
+    // (mis. W 0135 AK mustahil -> tolak, jangan tebak jadi angka lain).
+    let digit_first = output.chars().nth(prefix);
+    let leading_zero = digit_first == Some('0');
     let valid = !rule.require_digits
-        || output.chars().enumerate().all(|(i, c)| {
-            let kind = if i < prefix || i >= prefix + digits {
-                Kind::Letter
-            } else {
-                Kind::Digit
-            };
-            fits(c, kind)
-        });
+        || (!leading_zero
+            && output.chars().enumerate().all(|(i, c)| {
+                let kind = if i < prefix || i >= prefix + digits {
+                    Kind::Letter
+                } else {
+                    Kind::Digit
+                };
+                fits(c, kind)
+            }));
 
     if valid {
         Some(output)
@@ -258,6 +263,9 @@ pub fn normalize_plate_pattern_with(rule: &FormatRule, raw: &str) -> Option<Stri
             let fit = chars.iter().enumerate().all(|(i, &c)| {
                 if c == '?' {
                     return true;
+                }
+                if i == prefix && c == '0' {
+                    return false; // angka tengah tidak boleh diawali 0
                 }
                 let kind = if i < prefix || i >= prefix + digits {
                     Kind::Letter
@@ -386,6 +394,15 @@ mod tests {
         ] {
             assert_eq!(norm(raw).as_deref(), Some(want), "raw={raw}");
         }
+    }
+
+    #[test]
+    fn rejects_leading_zero_in_digits() {
+        assert!(norm("W 0135 AK").is_none());
+        assert!(norm("B 0123 XY").is_none());
+        assert!(norm("D 0 A").is_none());
+        assert_eq!(norm("W 8135 AK").as_deref(), Some("W8135AK"));
+        assert_eq!(norm("B 1034 XY").as_deref(), Some("B1034XY"));
     }
 
     #[test]

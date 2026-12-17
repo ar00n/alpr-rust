@@ -37,6 +37,10 @@ function layoutOf(text: string): { p: number; d: number; s: number } | null {
         const c = text[i];
         if (c === '?') continue;
         const isLetter = i < p || i >= p + d;
+        if (!isLetter && i === p && c === '0') {
+          ok = false; // angka tengah tidak boleh diawali 0
+          break;
+        }
         if (isLetter ? !/[A-Z]/.test(c) : !/[0-9]/.test(c)) {
           ok = false;
           break;
@@ -301,8 +305,8 @@ export default function PlateCorrectDialog({
             </div>
             {!valid && chars.length > 0 && (
               <p className="text-xs text-destructive">
-                Harus berbentuk 1–2 huruf + 1–4 angka + 1–3 huruf (boleh '?' untuk yang tidak
-                yakin)
+                Harus berbentuk 1–2 huruf + 1–4 angka + 1–3 huruf (angka tengah tidak diawali
+                0; boleh '?' untuk yang tidak yakin)
               </p>
             )}
           </div>
