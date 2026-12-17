@@ -1,0 +1,268 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { GraduationCap, Loader2, Play, Square, PackageCheck, AlertTriangle } from 'lucide-react';
+
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
+import { getErrorMessage } from '@/src/main';
+
+interface TrainStatus {
+  available?: boolean;
+  state: string; // idle | running | exporting | done | error | unavailable
+  epoch?: number | null;
+  epoch_total?: number | null;
+  step?: number | null;
+  acc?: number | null;
+  best_acc?: number | null;
+  best_epoch?: number | null;
+  loss?: number | null;
+  ips?: number | null;
+  eta?: string | null;
+  error?: string | null;
+  log_tail?: string[];
+  model_ready?: boolean;
+  onnx_path?: string | null;
+  export_log?: string;
+  trainer_url?: string;
+  workdir?: string;
+}
+
+const QUERY_KEY = ['ocr-train-status'];
+
+const STATE_LABEL: Record<string, { text: string; cls: string }> = {
+  running: { text: 'Berjalan', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
+  exporting: { text: 'Mengekspor ONNX', cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' },
+  done: { text: 'Selesai', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
+  error: { text: 'Gagal', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' },
+  idle: { text: 'Tidak berjalan', cls: 'bg-muted text-muted-foreground' },
+};
+
+const fmtPct = (v?: number | null) =>
+  v === null || v === undefined ? '—' : `${(v * 100).toFixed(1)}%`;
+const fmtNum = (v?: number | null, digits = 3) =>
+  v === null || v === undefined ? '—' : v.toFixed(digits);
+
+export default function OcrTrainingSettings() {
+  const queryClient = useQueryClient();
+  const { data, isLoading } = useQuery({
+    queryKey: QUERY_KEY,
+    queryFn: () => AXIOS_INSTANCE.get<TrainStatus>('/api/ocr-train/status').then((r) => r.data),
+    refetchInterval: 2000,
+  });
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+
+  const start = useMutation({
+    mutationFn: () => AXIOS_INSTANCE.post('/api/ocr-train/start'),
+    onSettled: invalidate,
+  });
+  const stop = useMutation({
+    mutationFn: () => AXIOS_INSTANCE.post('/api/ocr-train/stop'),
+    onSettled: invalidate,
+  });
+  const exportOnnx = useMutation({
+    mutationFn: () => AXIOS_INSTANCE.post('/api/ocr-train/export'),
+    onSettled: invalidate,
+  });
+
+  const state = data?.state ?? 'idle';
+  const running = state === 'running';
+  const exporting = state === 'exporting';
+  const busy = running || exporting;
+  const badge = STATE_LABEL[state] ?? STATE_LABEL.idle;
+  const pct =
+    data?.epoch_total && data.epoch_total > 0
+      ? Math.min(100, Math.round(((data.epoch ?? 0) / data.epoch_total) * 100))
+      : 0;
+  const actionError = start.error || stop.error || exportOnnx.error;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <GraduationCap size={18} />
+          Pelatihan Model OCR
+          {data?.available && (
+            <Badge variant="outline" className={`border-transparent ${badge.cls}`}>
+              {badge.text}
+            </Badge>
+          )}
+        </CardTitle>
+        <CardDescription>
+          Latih ulang pembaca karakter (PaddleOCR) memakai GPU host dari dataset campuran
+          (sintetis 2 font + crop asli terverifikasi). Training berjalan di service host
+          terpisah; halaman ini memantau progres real-time dan bisa mulai/hentikan/ekspor.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {isLoading ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" /> Memeriksa service trainer…
+          </div>
+        ) : !data?.available ? (
+          <div className="space-y-2 rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+            <p>
+              Service trainer di host belum aktif{data?.trainer_url ? ` (${data.trainer_url})` : ''}.
+              Jalankan di terminal host (PowerShell/CMD), lalu halaman ini tersambung otomatis:
+            </p>
+            <pre className="overflow-x-auto rounded bg-muted p-2 text-[11px] text-foreground">
+              D:\alpr_ocr_venv\Scripts\python.exe tools\ocr_train\trainer_server.py --workdir
+              D:/alpr_ocr_work --no-autostart
+            </pre>
+            {data?.error && <p className="text-[11px] text-destructive">{data.error}</p>}
+          </div>
+        ) : (
+          <>
+            {/* progres */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">
+                  {exporting
+                    ? 'Mengekspor model ke ONNX…'
+                    : running
+                      ? `Epoch ${data.epoch ?? 0}/${data.epoch_total ?? 0} · step ${data.step ?? 0}`
+                      : state === 'done'
+                        ? 'Selesai'
+                        : state === 'error'
+                          ? 'Gagal'
+                          : 'Belum berjalan'}
+                </span>
+                <span className="text-muted-foreground">{busy ? `${pct}%` : ''}</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded bg-muted">
+                <div
+                  className={`h-full transition-all ${
+                    state === 'error' ? 'bg-destructive' : 'bg-primary'
+                  }`}
+                  style={{ width: `${state === 'done' ? 100 : pct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-md border p-2">
+                <p className="text-[11px] text-muted-foreground">Akurasi batch</p>
+                <p className="font-mono font-semibold">{fmtPct(data.acc)}</p>
+              </div>
+              <div className="rounded-md border p-2">
+                <p className="text-[11px] text-muted-foreground">Terbaik (val)</p>
+                <p className="font-mono font-semibold">
+                  {fmtPct(data.best_acc)}
+                  {data.best_epoch ? (
+                    <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                      ep {data.best_epoch}
+                    </span>
+                  ) : null}
+                </p>
+              </div>
+              <div className="rounded-md border p-2">
+                <p className="text-[11px] text-muted-foreground">Loss</p>
+                <p className="font-mono font-semibold">{fmtNum(data.loss)}</p>
+              </div>
+              <div className="rounded-md border p-2">
+                <p className="text-[11px] text-muted-foreground">Kecepatan</p>
+                <p className="font-mono font-semibold">
+                  {data.ips ? `${data.ips.toFixed(0)} gbr/dtk` : '—'}
+                </p>
+              </div>
+              <div className="rounded-md border p-2">
+                <p className="text-[11px] text-muted-foreground">ETA</p>
+                <p className="font-mono font-semibold">{data.eta ?? '—'}</p>
+              </div>
+              <div className="rounded-md border p-2">
+                <p className="text-[11px] text-muted-foreground">Model ONNX</p>
+                <p className="font-mono font-semibold">
+                  {data.model_ready ? 'siap ✅' : 'belum'}
+                </p>
+              </div>
+            </div>
+
+            {data.error && (
+              <div className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-2 text-xs text-destructive">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{data.error}</span>
+              </div>
+            )}
+
+            {state === 'done' && data.model_ready && (
+              <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+                <p className="font-medium">
+                  Model ONNX siap: <code>{data.onnx_path}</code>
+                </p>
+                <p className="mt-1 text-emerald-700/80 dark:text-emerald-300/80">
+                  Langkah pasang: salin ke <code>backend/models/</code> + <code>charset_nospace.txt</code>,
+                  lalu set env <code>PLATE_OCR_MODEL</code> / <code>PLATE_OCR_DICT</code> dan restart
+                  backend (rollback: kembalikan env ke model lama).
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                className="gap-1.5"
+                disabled={busy || start.isPending}
+                onClick={() => {
+                  if (data.model_ready && !window.confirm('Latih ulang dari awal? Model ONNX sekarang akan ditimpa setelah selesai.')) {
+                    return;
+                  }
+                  start.mutate();
+                }}
+              >
+                {start.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Play className="h-4 w-4" />
+                )}
+                Mulai latih
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5 text-destructive"
+                disabled={!running || stop.isPending}
+                onClick={() => stop.mutate()}
+              >
+                <Square className="h-4 w-4" /> Hentikan
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5"
+                disabled={busy || exportOnnx.isPending}
+                onClick={() => exportOnnx.mutate()}
+                title="Ekspor checkpoint terbaik ke ONNX tanpa training"
+              >
+                {exportOnnx.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <PackageCheck className="h-4 w-4" />
+                )}
+                Ekspor ONNX
+              </Button>
+              {data.workdir && (
+                <span className="ml-auto text-[11px] text-muted-foreground">
+                  workdir: <code>{data.workdir}</code>
+                </span>
+              )}
+            </div>
+
+            {actionError && (
+              <p className="text-xs text-destructive">{getErrorMessage(actionError)}</p>
+            )}
+
+            {data.log_tail && data.log_tail.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-medium text-muted-foreground">Log terakhir</p>
+                <pre className="max-h-44 overflow-auto rounded-md bg-slate-950 p-2 text-[10px] leading-relaxed text-slate-300">
+                  {data.log_tail.join('\n')}
+                </pre>
+              </div>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

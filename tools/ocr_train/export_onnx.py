@@ -102,8 +102,13 @@ def main() -> None:
     md, pa = find_infer_files(infer)
 
     print(f"[2/3] paddle2onnx -> {out}")
+    # Di Windows/venv, exe paddle2onnx ada di folder Scripts bersama python (bukan PATH).
+    p2o_bin = "paddle2onnx"
+    sibling = Path(sys.executable).parent / ("paddle2onnx.exe" if os.name == "nt" else "paddle2onnx")
+    if sibling.exists():
+        p2o_bin = str(sibling)
     cmd2 = [
-        "paddle2onnx",
+        p2o_bin,
         "--model_dir", str(md.parent),
         "--model_filename", md.name,
         "--params_filename", pa.name,

@@ -7,6 +7,7 @@ import {
   Palette,
   Database,
   Users,
+  GraduationCap,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -16,6 +17,7 @@ import CamerasSettings from './settings/CamerasSettings';
 import DisplayKeySettings from './settings/DisplayKeySettings';
 import TuningSettings from './settings/TuningSettings';
 import CorrectionMemorySettings from './settings/CorrectionMemorySettings';
+import OcrTrainingSettings from './settings/OcrTrainingSettings';
 import BrandingSettings from './settings/BrandingSettings';
 import StorageSettings from './settings/StorageSettings';
 import UserManagement from './settings/UserManagement';
@@ -49,6 +51,13 @@ const SECTIONS: Section[] = [
     hint: 'Kamus dari koreksi History',
     icon: BrainCircuit,
     content: <CorrectionMemorySettings />,
+  },
+  {
+    id: 'pelatihan-ocr',
+    label: 'Pelatihan Model OCR',
+    hint: 'Latih & pantau model (GPU host)',
+    icon: GraduationCap,
+    content: <OcrTrainingSettings />,
   },
   {
     id: 'gerbang',

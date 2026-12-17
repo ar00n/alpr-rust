@@ -133,6 +133,26 @@ Catatan penting:
   output `[1,?,38]` (37 karakter + blank), cocok dengan `recognition.rs` (vocab = blank +
   36 baris dict + spasi).
 
+
+## Jalur GPU Host (RTX 4060 Windows) — teruji
+
+Di mesin ini training dijalankan di **host Windows** (Docker tidak mendapat GPU karena runtime Kiri).
+
+1. Venv: `python -m venv D:lpr_ocr_venv`, lalu:
+   ```powershell
+   pip install "numpy==1.26.4" requests visualdl imgaug pyclipper lmdb rapidfuzz shapely scikit-image pyyaml attrdict3 onnxruntime pillow setuptools tqdm "paddle2onnx==1.3.1"
+   pip install paddlepaddle-gpu==2.6.2.post120 --index-url https://www.paddlepaddle.org.cn/packages/stable/cu120/
+   pip install nvidia-cuda-runtime-cu12==12.0.146 nvidia-cublas-cu12==12.0.2.224 nvidia-cufft-cu12==11.0.1.95 nvidia-curand-cu12==10.3.1.124 nvidia-cusolver-cu12==11.4.3.1 nvidia-cusparse-cu12==12.0.1.140 nvidia-cuda-nvrtc-cu12==12.0.140 nvidia-cudnn-cu12==8.9.7.29
+   ```
+   Tambahkan `sitecustomize.py` di `venv/Lib/site-packages` yang memanggil `os.add_dll_directory` untuk semua `nvidia/*/bin` (DLL CUDA/cuDNN).
+2. PaddleOCR `release/2.7` + dataset (`build_colab_dataset.py`) + `en_PP-OCRv4_rec_train` di `D:/alpr_ocr_work`; config `config_gpu.yml` (batch 24 agar muat 8 GB VRAM).
+3. Pantau & kendalikan dari UI: jalankan di host
+   `D:lpr_ocr_venv\Scripts\python.exe tools/ocr_train/trainer_server.py --workdir D:/alpr_ocr_work --no-autostart`
+   (port 8890; backend meneruskan lewat `OCR_TRAINER_URL`, default `http://host.docker.internal:8890`).
+   Lalu buka **Settings → Pelatihan Model OCR** (status, progres epoch, akurasi, log, Mulai/Hentikan/Ekspor ONNX).
+4. Setelah selesai, `trainer_server` otomatis mengekspor `D:/alpr_ocr_work/rec_plat.onnx` (atau tekan "Ekspor ONNX").
+   Pasang: salin ke `backend/models/` + `charset_nospace.txt`, set `PLATE_OCR_MODEL` / `PLATE_OCR_DICT`.
+
 ## 4. Ekspor ke ONNX & uji
 
 - Konversi model terbaik ke ONNX dengan bentuk input tetap `[1,3,48,320]` dan output

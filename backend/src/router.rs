@@ -113,6 +113,10 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::delete_logo))
         .routes(routes!(handlers::get_tuning, handlers::update_tuning))
         .routes(routes!(handlers::get_lpr_engine, handlers::update_lpr_engine))
+        .routes(routes!(handlers::ocr_train_status))
+        .routes(routes!(handlers::ocr_train_start))
+        .routes(routes!(handlers::ocr_train_stop))
+        .routes(routes!(handlers::ocr_train_export))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
