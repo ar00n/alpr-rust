@@ -4,11 +4,13 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 
-use super::batch::{BatchEntry, BBox, PlateBatch};
+use super::batch::{BBox, BatchEntry, PlateBatch};
+use super::plate::plate_distance;
 use crate::lpr::fastalpr::FastAlprClient;
 use crate::lpr::pipeline::{LprPipeline, PlateCandidate};
+use crate::lpr::tracker::Tracker;
 use crate::lpr::services::{db, gate, snapshot};
-use crate::models::{PlateEvent, PlateRead, VideoFrame};
+use crate::models::{DetectionUpdate, PlateEvent, PlateRead, VideoFrame};
 
 pub fn start_lpr_system(
     mut frame_rx: mpsc::Receiver<(
@@ -18,6 +20,7 @@ pub fn start_lpr_system(
         VideoFrame,
     )>,
     plate_tx: broadcast::Sender<PlateRead>,
+    detection_tx: broadcast::Sender<DetectionUpdate>,
     db_pool: Pool<Sqlite>,
     encryption_key: Vec<u8>,
     snapshot_dir: String,
@@ -36,8 +39,8 @@ pub fn start_lpr_system(
     tokio::task::spawn_blocking(move || {
         // Kedua mesin disiapkan supaya bisa dipilih per kamera / dari panel Setting
         // tanpa restart: "rust" (YOLO+PaddleOCR lokal) atau "fastalpr" (sidecar Python).
-        let fastalpr_url = std::env::var("FASTALPR_URL")
-            .unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
+        let fastalpr_url =
+            std::env::var("FASTALPR_URL").unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
         tracing::info!(
             "[LPR] mesin tersedia: rust (lokal) & fastalpr (sidecar {})",
             fastalpr_url
@@ -98,6 +101,8 @@ pub fn start_lpr_system(
         // Batch kendaraan per kamera: kandidat OCR yang berbeda tetapi berada pada
         // posisi plat yang sama ditahan sampai kendaraan tidak terlihat lagi.
         let mut plate_batches: std::collections::HashMap<i64, PlateBatch<PlateEvent>> =
+            std::collections::HashMap::new();
+        let mut trackers: std::collections::HashMap<i64, Tracker> =
             std::collections::HashMap::new();
 
         // Kamus koreksi hasil belajar dari koreksi manusia (dimuat ulang tiap 5 dtk).
@@ -247,11 +252,11 @@ pub fn start_lpr_system(
 
                         Ok((merged.into_values().collect(), counters))
                     }
-            } else {
-                local_engine
-                    .recognize_plate_from_rgb(&rgb, frame.width, frame.height, roi)
-                    .map_err(|e| e.to_string())
-            };
+                } else {
+                    local_engine
+                        .recognize_plate_from_rgb(&rgb, frame.width, frame.height, roi)
+                        .map_err(|e| e.to_string())
+                };
 
             let processing_latency_ms = started.elapsed().as_millis() as u64;
             crate::metrics::on_processed(camera_id, queue_latency_ms, processing_latency_ms);
@@ -263,9 +268,12 @@ pub fn start_lpr_system(
                         crate::metrics::record_rejection(camera_id, raw, *conf, "format");
                     }
 
-                    let min_width_px =
-                        crate::config::f32_var("PLATE_MIN_WIDTH_PX", 0.0).max(0.0);
-                    for candidate in results {
+                    let min_width_px = crate::config::f32_var("PLATE_MIN_WIDTH_PX", 0.0).max(0.0);
+                    let tracked = trackers
+                        .entry(camera_id)
+                        .or_default()
+                        .update(&results.iter().map(|candidate| candidate.bbox.clone()).collect::<Vec<_>>());
+                    for (candidate, tracked_box) in results.into_iter().zip(tracked) {
                         let bbox_w = candidate.bbox.x2 - candidate.bbox.x1;
                         if min_width_px > 0.0 && bbox_w < min_width_px {
                             crate::metrics::record_rejection(
@@ -284,9 +292,27 @@ pub fn start_lpr_system(
                             continue;
                         }
                         let (raw_plate, confidence) = (candidate.plate, candidate.confidence);
+                        let bbox = tracked_box.bbox;
+                        let bbox_percent = [
+                            (bbox.x1 / frame.width.max(1) as f32 * 100.0).clamp(0.0, 100.0),
+                            (bbox.y1 / frame.height.max(1) as f32 * 100.0).clamp(0.0, 100.0),
+                            (bbox.x2 / frame.width.max(1) as f32 * 100.0).clamp(0.0, 100.0),
+                            (bbox.y2 / frame.height.max(1) as f32 * 100.0).clamp(0.0, 100.0),
+                        ];
+                        let _ = detection_tx.send(DetectionUpdate {
+                            camera_id,
+                            track_id: tracked_box.track_id,
+                            bbox: bbox_percent,
+                            confidence,
+                            plate: Some(raw_plate.clone()),
+                            timestamp: chrono::Utc::now(),
+                        });
                         // Kamus koreksi: bacaan yang pernah dikoreksi manusia langsung
                         // dibetulkan (Settings > Pembelajaran dari Koreksi).
-                        let plate = match crate::lpr::plate::apply_correction(&corrections, &raw_plate) {
+                        let plate = match crate::lpr::plate::apply_correction(
+                            &corrections,
+                            &raw_plate,
+                        ) {
                             Some(fixed) => {
                                 tracing::info!("[LPR] kamus koreksi: {} -> {}", raw_plate, fixed);
                                 let _ = rt.block_on(
@@ -303,11 +329,9 @@ pub fn start_lpr_system(
                         // Karakter dengan skor OCR rendah diganti '?' -> kategori ragu,
                         // panjang & posisi tetap; tidak memaksa menebak.
                         let char_uncertain = {
-                            let threshold = crate::config::f32_var(
-                                "PLATE_UNCERTAIN_CHAR_SCORE",
-                                0.7,
-                            )
-                            .clamp(0.0, 0.95);
+                            let threshold =
+                                crate::config::f32_var("PLATE_UNCERTAIN_CHAR_SCORE", 0.7)
+                                    .clamp(0.0, 0.95);
                             match crate::lpr::plate::mask_uncertain_chars(
                                 &candidate.raw,
                                 &candidate.raw_scores,
@@ -369,18 +393,11 @@ pub fn start_lpr_system(
                                     "CONFIRMED".to_string()
                                 },
                             };
-                            let entry = BatchEntry::new(
-                                plate,
-                                confidence,
-                                bbox,
-                                event,
-                            );
+                            let entry = BatchEntry::new(plate, confidence, bbox, event);
                             let observed_at = std::time::Instant::now();
                             let joined = plate_batches
                                 .get_mut(&camera_id)
-                                .map(|batch| {
-                                    batch.try_add(entry.clone(), observed_at)
-                                })
+                                .map(|batch| batch.try_add(entry.clone(), observed_at))
                                 .unwrap_or(false);
 
                             if !joined {

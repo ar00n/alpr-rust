@@ -74,6 +74,17 @@ pub struct PlateRead {
     pub source_timestamp: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DetectionUpdate {
+    pub camera_id: i64,
+    pub track_id: u64,
+    /// Koordinat bbox dalam persen: x1, y1, x2, y2.
+    pub bbox: [f32; 4],
+    pub confidence: f32,
+    pub plate: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct VerifyPlatePayload {
     /// true = plat terbaca benar, false = salah (isi corrected_plate).
