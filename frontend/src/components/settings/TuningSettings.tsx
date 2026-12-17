@@ -13,6 +13,7 @@ type Tuning = {
   PLATE_VOTE_WINDOW_SECS: number;
   PLATE_DEBOUNCE_SECS: number;
   PLATE_PASS_WINDOW_SECS: number;
+  PLATE_MIN_LEN: number;
   UNCONFIRMED_MIN_CONFIDENCE: number;
   STORE_UNCONFIRMED: boolean;
   PLATE_REQUIRE_DIGITS: boolean;
@@ -138,6 +139,17 @@ export default function TuningSettings() {
             baik pada beberapa crop nyata (mis. angka 4), tetapi belum diuji untuk semua kamera.
           </p>
         </div>
+
+        <Row
+          label="Panjang minimal plat"
+          display={`${data.PLATE_MIN_LEN} karakter`}
+          value={data.PLATE_MIN_LEN}
+          min={3}
+          max={8}
+          step={1}
+          hint="Bacaan yang lebih pendek dari ini ditolak (mengurangi bacaan terpotong seperti 'K1L' atau 'W5T'). Plat RI normalnya 5–8 karakter; 3 = izinkan plat pendek yang sah (mis. D 1 A)."
+          onCommit={(v) => set({ PLATE_MIN_LEN: v })}
+        />
 
         <Row
           label="Kepekaan mendeteksi plat"
