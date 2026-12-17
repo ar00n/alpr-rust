@@ -15,6 +15,7 @@ type Tuning = {
   PLATE_PASS_WINDOW_SECS: number;
   PLATE_MIN_LEN: number;
   PLATE_MIN_WIDTH_PX: number;
+  PLATE_UNCERTAIN_CHAR_SCORE: number;
   UNCONFIRMED_MIN_CONFIDENCE: number;
   STORE_UNCONFIRMED: boolean;
   PLATE_REQUIRE_DIGITS: boolean;
@@ -161,6 +162,21 @@ export default function TuningSettings() {
           step={5}
           hint="Deteksi plat yang lebih sempit dari ini ditolak sebelum OCR (mengurangi bacaan ngawur dari plat kecil/blur). 0 = tanpa batas. Untuk 1080p disarankan 60–80 px; plat nyaman dibaca ±100–120 px."
           onCommit={(v) => set({ PLATE_MIN_WIDTH_PX: v })}
+        />
+
+        <Row
+          label="Tandai '?' bila karakter kurang yakin"
+          display={
+            data.PLATE_UNCERTAIN_CHAR_SCORE > 0
+              ? `di bawah ${Math.round(data.PLATE_UNCERTAIN_CHAR_SCORE * 100)}%`
+              : 'nonaktif'
+          }
+          value={data.PLATE_UNCERTAIN_CHAR_SCORE}
+          min={0}
+          max={0.95}
+          step={0.05}
+          hint="Huruf/angka dengan keyakinan OCR di bawah ini diganti '?' (jumlah & posisi karakter tetap) dan masuk kategori 'Masih ragu (?)' di History untuk dikoreksi. 0 = nonaktif. Hanya berlaku untuk engine Rust (FastALPR tidak memberi skor per karakter)."
+          onCommit={(v) => set({ PLATE_UNCERTAIN_CHAR_SCORE: v })}
         />
 
         <Row

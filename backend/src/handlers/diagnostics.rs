@@ -169,7 +169,7 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
                COUNT(*) AS total,
                COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS verified,
                COALESCE(SUM(CASE WHEN is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%' THEN 1 ELSE 0 END), 0) AS corrected,
-               COALESCE(SUM(CASE WHEN corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain,
+               COALESCE(SUM(CASE WHEN detection_status = 'UNCERTAIN' OR corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain,
                COALESCE(SUM(CASE WHEN is_correct IS NULL THEN 1 ELSE 0 END), 0) AS unverified
         FROM plate_reads
         WHERE timestamp >= datetime('now', '-14 day')
@@ -188,7 +188,7 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
                COUNT(*) AS labeled,
                COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS verified,
                COALESCE(SUM(CASE WHEN is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%' THEN 1 ELSE 0 END), 0) AS corrected,
-               COALESCE(SUM(CASE WHEN corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain
+               COALESCE(SUM(CASE WHEN detection_status = 'UNCERTAIN' OR corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain
         FROM plate_reads
         WHERE is_correct IS NOT NULL AND timestamp >= datetime('now', '-30 day')
         GROUP BY m

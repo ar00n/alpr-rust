@@ -282,6 +282,69 @@ pub fn normalize_plate_pattern_with(rule: &FormatRule, raw: &str) -> Option<Stri
     None
 }
 
+
+/// Ganti karakter plat dengan `?` bila skor OCR karakter itu < `threshold`.
+/// Posisi & jumlah karakter tetap (layout tidak berubah); dipakai untuk kategori
+/// "ragu" sehingga tidak memaksa menebak huruf/angka yang tidak yakin.
+///
+/// `raw_text` dan `raw_scores` harus sejajar (satu skor per karakter raw);
+/// `plate` adalah plat ternormalisasi tanpa spasi. Mengembalikan None bila tidak
+/// ada karakter yang perlu ditandai atau pemetaan tidak memungkinkan.
+pub fn mask_uncertain_chars(
+    raw_text: &str,
+    raw_scores: &[f32],
+    plate: &str,
+    threshold: f32,
+) -> Option<(String, usize)> {
+    if threshold <= 0.0 {
+        return None;
+    }
+    let raw_chars: Vec<char> = raw_text.chars().collect();
+    if raw_chars.len() != raw_scores.len() {
+        return None;
+    }
+    // Ambil skor hanya untuk karakter alfanumerik (sama seperti canonicalize).
+    let alnum_scores: Vec<f32> = raw_chars
+        .iter()
+        .zip(raw_scores.iter())
+        .filter(|(c, _)| c.is_ascii_alphanumeric())
+        .map(|(_, s)| *s)
+        .collect();
+    let plate_chars: Vec<char> = plate.chars().collect();
+    if alnum_scores.len() != plate_chars.len() || plate_chars.is_empty() {
+        return None;
+    }
+    // FastALPR memberi skor seragam utk semua karakter; kalau semua sama,
+    // lewati (tidak bisa tahu karakter mana yang ragu).
+    if alnum_scores.len() > 1
+        && alnum_scores
+            .iter()
+            .all(|s| (s - alnum_scores[0]).abs() < 1e-6)
+    {
+        return None;
+    }
+    let mut marked = 0usize;
+    let masked: String = plate_chars
+        .iter()
+        .zip(alnum_scores.iter())
+        .map(|(&c, &score)| {
+            if score < threshold {
+                marked += 1;
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if marked == 0 {
+        return None;
+    }
+    // Pastikan pola dengan '?' tetap berbentuk plat RI yang sah.
+    let rule = FormatRule::from_env();
+    normalize_plate_pattern_with(&rule, &masked)?;
+    Some((masked, marked))
+}
+
 /// LUT 256 entri untuk crop plat: invert plat gelap (teks putih di bg hitam)
 /// lalu percentile stretch 2%-98% supaya kontras kuning/putih/hitam seragam.
 pub fn luma_lut(hist: &[u32; 256]) -> [u8; 256] {
@@ -394,6 +457,29 @@ mod tests {
         ] {
             assert_eq!(norm(raw).as_deref(), Some(want), "raw={raw}");
         }
+    }
+
+    #[test]
+    fn masks_uncertain_chars_keeping_length() {
+        // raw "L 554 GE" (8 char) skor: L .99, sp, 5 .99, 5 .40, 4 .99, sp, G .80, E .80
+        let scores = vec![0.99, 0.99, 0.99, 0.40, 0.99, 0.99, 0.80, 0.80];
+        let (masked, n) =
+            super::mask_uncertain_chars("L 554 GE", &scores, "L554GE", 0.70).unwrap();
+        assert_eq!((masked.as_str(), n), ("L5?4GE", 1));
+        // pemetaan panjang beda -> None
+        assert!(super::mask_uncertain_chars("L 554 GE", &scores[..4], "L554GE", 0.70).is_none());
+        // skor seragam (FastALPR) -> dilewati
+        assert!(super::mask_uncertain_chars(
+            "L554GE",
+            &[0.58; 6],
+            "L554GE",
+            0.70
+        )
+        .is_none());
+        // semua di bawah ambang -> semua '?' -> pola tidak valid -> None
+        assert!(super::mask_uncertain_chars("L554GE", &[0.2; 6], "L554GE", 0.70).is_none());
+        // threshold 0 -> None
+        assert!(super::mask_uncertain_chars("L554GE", &scores, "L554GE", 0.0).is_none());
     }
 
     #[test]

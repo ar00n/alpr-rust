@@ -29,7 +29,7 @@ pub struct PlateRead {
     /// Plat yang seharusnya (dipakai saat is_correct = 0).
     pub corrected_plate: Option<String>,
     pub verified_at: Option<DateTime<Utc>>,
-    /// CONFIRMED | VERIFIED | CORRECTED | REJECTED | UNCONFIRMED
+    /// CONFIRMED | UNCERTAIN | VERIFIED | CORRECTED | REJECTED | UNCONFIRMED
     pub detection_status: String,
     pub captured_at: Option<DateTime<Utc>>,
     pub processed_at: Option<DateTime<Utc>>,

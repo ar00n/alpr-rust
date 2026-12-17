@@ -93,7 +93,7 @@ pub async fn get_history_handler(
                 (?5 = 'unverified' AND is_correct IS NULL)
              OR (?5 = 'verified' AND is_correct = 1)
              OR (?5 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
-             OR (?5 = 'uncertain' AND corrected_plate LIKE '%?%')
+             OR (?5 = 'uncertain' AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
           ))
           AND (?6 IS NULL OR confidence < ?6)
         "#,
@@ -143,7 +143,7 @@ pub async fn get_history_handler(
                 (?7 = 'unverified' AND is_correct IS NULL)
              OR (?7 = 'verified' AND is_correct = 1)
              OR (?7 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
-             OR (?7 = 'uncertain' AND corrected_plate LIKE '%?%')
+             OR (?7 = 'uncertain' AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
           ))
           AND (?8 IS NULL OR confidence < ?8)
         ORDER BY id DESC
@@ -230,7 +230,7 @@ pub async fn verify_plate(
                 .map_err(|e| AppError::internal(e.to_string()))?
         {
             // Pola dengan '?' tidak dipakai untuk kamus belajar OCR (belum lengkap).
-            if !corrected_plate.contains('?') && &raw_plate != corrected_plate {
+            if !corrected_plate.contains('?') && !raw_plate.contains('?') && &raw_plate != corrected_plate {
                 sqlx::query(
                     "INSERT INTO plate_corrections (raw, corrected, hits) VALUES (?, ?, 0) \
                      ON CONFLICT(raw) DO UPDATE SET corrected = excluded.corrected, \
@@ -439,7 +439,7 @@ pub async fn export_dataset_zip(
               AND (?6 IS NULL OR (
                     (?6 = 'verified' AND is_correct = 1)
                  OR (?6 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
-                 OR (?6 = 'uncertain' AND corrected_plate LIKE '%?%')
+                 OR (?6 = 'uncertain' AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
               ))
             ORDER BY id DESC
             LIMIT ?7

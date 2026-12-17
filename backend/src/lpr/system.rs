@@ -281,6 +281,31 @@ pub fn start_lpr_system(
                             }
                             None => raw_plate,
                         };
+                        // Karakter dengan skor OCR rendah diganti '?' -> kategori ragu,
+                        // panjang & posisi tetap; tidak memaksa menebak.
+                        let char_uncertain = {
+                            let threshold = crate::config::f32_var(
+                                "PLATE_UNCERTAIN_CHAR_SCORE",
+                                0.7,
+                            )
+                            .clamp(0.0, 0.95);
+                            match crate::lpr::plate::mask_uncertain_chars(
+                                &candidate.raw,
+                                &candidate.raw_scores,
+                                &plate,
+                                threshold,
+                            ) {
+                                Some((masked, n)) => {
+                                    tracing::debug!(
+                                        "[LPR] ragu ({n} char): {plate} -> {masked} (kamera {camera_id})"
+                                    );
+                                    (masked, true)
+                                }
+                                None => (plate, false),
+                            }
+                        };
+                        let (plate, char_uncertain) = char_uncertain;
+
                         if confidence < config_rx_w1.borrow().min_confidence {
                             crate::metrics::on_conf_rejected(camera_id);
                             crate::metrics::record_rejection(
@@ -420,7 +445,7 @@ pub fn start_lpr_system(
                                     processing_latency_ms,
                                     engine: engine_name.to_string(),
                                     ocr_model: Some(ocr_model_id.clone()),
-                                    detection_status: "UNCONFIRMED".to_string(),
+                                    detection_status: if char_uncertain { "UNCERTAIN" } else { "UNCONFIRMED" }.to_string(),
                                 };
                                 if event_tx.blocking_send(event).is_err() {
                                     break;
@@ -471,7 +496,7 @@ pub fn start_lpr_system(
                             processing_latency_ms,
                             engine: engine_name.to_string(),
                             ocr_model: Some(ocr_model_id.clone()),
-                            detection_status: "CONFIRMED".to_string(),
+                            detection_status: if char_uncertain { "UNCERTAIN" } else { "CONFIRMED" }.to_string(),
                         };
 
                         if event_tx.blocking_send(event).is_err() {
