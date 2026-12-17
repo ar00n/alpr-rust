@@ -584,7 +584,11 @@ export default function Diagnostics() {
                           : 'bg-red-500/15 text-red-600 dark:text-red-400'
                       }`}
                     >
-                      {r.reason === 'format' ? 'bukan pola plat RI' : 'confidence rendah'}
+                      {r.reason === 'format'
+                        ? 'bukan pola plat RI'
+                        : r.reason === 'size'
+                          ? 'plat terlalu kecil (px)'
+                          : 'confidence rendah'}
                     </Badge>
                   </TableCell>
                 </TableRow>

@@ -244,7 +244,26 @@ pub fn start_lpr_system(
                         crate::metrics::record_rejection(camera_id, raw, *conf, "format");
                     }
 
+                    let min_width_px =
+                        crate::config::f32_var("PLATE_MIN_WIDTH_PX", 0.0).max(0.0);
                     for candidate in results {
+                        let bbox_w = candidate.bbox.x2 - candidate.bbox.x1;
+                        if min_width_px > 0.0 && bbox_w < min_width_px {
+                            crate::metrics::record_rejection(
+                                camera_id,
+                                &candidate.plate,
+                                candidate.confidence,
+                                "size",
+                            );
+                            tracing::debug!(
+                                "[LPR] tolak plat terlalu kecil: {} (lebar {:.0}px < {:.0}px) kamera {}",
+                                candidate.plate,
+                                bbox_w,
+                                min_width_px,
+                                camera_id
+                            );
+                            continue;
+                        }
                         let (raw_plate, confidence) = (candidate.plate, candidate.confidence);
                         // Kamus koreksi: bacaan yang pernah dikoreksi manusia langsung
                         // dibetulkan (Settings > Pembelajaran dari Koreksi).

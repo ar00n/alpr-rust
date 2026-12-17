@@ -14,6 +14,7 @@ type Tuning = {
   PLATE_DEBOUNCE_SECS: number;
   PLATE_PASS_WINDOW_SECS: number;
   PLATE_MIN_LEN: number;
+  PLATE_MIN_WIDTH_PX: number;
   UNCONFIRMED_MIN_CONFIDENCE: number;
   STORE_UNCONFIRMED: boolean;
   PLATE_REQUIRE_DIGITS: boolean;
@@ -149,6 +150,17 @@ export default function TuningSettings() {
           step={1}
           hint="Bacaan yang lebih pendek dari ini ditolak (mengurangi bacaan terpotong seperti 'K1L' atau 'W5T'). Plat RI normalnya 5–8 karakter; 3 = izinkan plat pendek yang sah (mis. D 1 A)."
           onCommit={(v) => set({ PLATE_MIN_LEN: v })}
+        />
+
+        <Row
+          label="Lebar minimal plat di frame (piksel)"
+          display={`${data.PLATE_MIN_WIDTH_PX} px`}
+          value={data.PLATE_MIN_WIDTH_PX}
+          min={0}
+          max={200}
+          step={5}
+          hint="Deteksi plat yang lebih sempit dari ini ditolak sebelum OCR (mengurangi bacaan ngawur dari plat kecil/blur). 0 = tanpa batas. Untuk 1080p disarankan 60–80 px; plat nyaman dibaca ±100–120 px."
+          onCommit={(v) => set({ PLATE_MIN_WIDTH_PX: v })}
         />
 
         <Row
