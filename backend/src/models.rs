@@ -9,6 +9,33 @@ pub struct Claims {
     pub is_admin: bool, // Admin flag
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VerificationStatus {
+    Verified,
+    Corrected,
+    Unverifiable,
+}
+
+impl VerificationStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "verified" => Some(Self::Verified),
+            "corrected" => Some(Self::Corrected),
+            "unverifiable" => Some(Self::Unverifiable),
+            _ => None,
+        }
+    }
+
+    pub const fn as_db_value(self) -> &'static str {
+        match self {
+            Self::Verified => "VERIFIED",
+            Self::Corrected => "CORRECTED",
+            Self::Unverifiable => "UNVERIFIABLE",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct PlateRead {
     pub id: Option<i64>,
@@ -24,10 +51,14 @@ pub struct PlateRead {
     pub raw_scores: Option<String>,
     /// File crop plat (kualitas tinggi) untuk verifikasi/dataset.
     pub plate_crop: Option<String>,
+    /// File crop hasil Real-ESRGAN untuk visualisasi; bukan sumber bukti asli.
+    pub plate_crop_enhanced: Option<String>,
     /// NULL = belum diverifikasi, 1 = benar, 0 = salah.
     pub is_correct: Option<bool>,
     /// Plat yang seharusnya (dipakai saat is_correct = 0).
     pub corrected_plate: Option<String>,
+    /// Status verifikasi manusia: VERIFIED | CORRECTED | UNVERIFIABLE.
+    pub verification_status: Option<String>,
     pub verified_at: Option<DateTime<Utc>>,
     /// CONFIRMED | UNCERTAIN | VERIFIED | CORRECTED | REJECTED | UNCONFIRMED
     pub detection_status: String,
@@ -49,6 +80,8 @@ pub struct VerifyPlatePayload {
     pub correct: bool,
     #[schema(example = "B1234XYZ")]
     pub corrected_plate: Option<String>,
+    /// Setel "unverifiable" bila foto terlalu blur untuk dinilai.
+    pub verification_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -71,6 +104,10 @@ pub struct Camera {
     pub rtsp_auth_enc: Option<String>,
     /// Tampilkan area ROI saja (zoom) untuk kamera ini di layar kios.
     pub display_zoom: bool,
+    /// Gabungkan kandidat OCR menjadi satu transaksi final per kendaraan.
+    pub batch_enabled: bool,
+    /// Jeda tanpa kandidat sebelum batch ditutup (detik).
+    pub batch_idle_secs: i64,
 }
 
 /// Area analisis dalam fraksi 0..1 dari ukuran frame.
@@ -107,11 +144,7 @@ impl Roi {
             && roi.y2 <= 1.0
             && roi.x2 > roi.x1
             && roi.y2 > roi.y1;
-        if valid {
-            Some(roi)
-        } else {
-            None
-        }
+        if valid { Some(roi) } else { None }
     }
 
     /// Parse daftar area dipisah ';' ("x1,y1,x2,y2;x1,y1,x2,y2"). Entri tidak valid diabaikan.
@@ -187,8 +220,16 @@ pub fn mask_polygons(rgb: &mut [u8], width: u32, height: u32, polygons: &[Poly])
         if poly.len() < 3 {
             continue;
         }
-        let min_y = poly.iter().map(|p| p.1).fold(f32::MAX, f32::min).clamp(0.0, 1.0);
-        let max_y = poly.iter().map(|p| p.1).fold(f32::MIN, f32::max).clamp(0.0, 1.0);
+        let min_y = poly
+            .iter()
+            .map(|p| p.1)
+            .fold(f32::MAX, f32::min)
+            .clamp(0.0, 1.0);
+        let max_y = poly
+            .iter()
+            .map(|p| p.1)
+            .fold(f32::MIN, f32::max)
+            .clamp(0.0, 1.0);
         let row_start = (min_y * h).floor() as u32;
         let row_end = ((max_y * h).ceil() as u32).min(height);
         for row in row_start..row_end {
@@ -290,6 +331,12 @@ pub struct CameraPayload {
     /// Zoom area ROI kamera ini di layar kios.
     #[serde(default)]
     pub display_zoom: bool,
+    /// Gabungkan kandidat OCR menjadi satu transaksi final per kendaraan.
+    #[serde(default)]
+    pub batch_enabled: bool,
+    /// Jeda tanpa kandidat sebelum batch ditutup (5-120 detik).
+    #[serde(default = "default_batch_idle_secs")]
+    pub batch_idle_secs: u32,
 }
 
 fn default_fps() -> u32 {
@@ -307,6 +354,10 @@ pub struct CameraConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_batch_idle_secs() -> u32 {
+    20
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, utoipa::ToSchema)]
@@ -371,6 +422,11 @@ pub struct GateEnabledPayload {
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct WebhookEnabledPayload {
     pub webhook_enabled: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct UpscaleEnabledPayload {
+    pub upscale_enabled: bool,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -483,7 +539,7 @@ pub struct TestActionResponse {
 
 #[cfg(test)]
 mod roi_tests {
-    use super::{mask_excludes, mask_polygons, parse_polygons, Exclusions, Roi};
+    use super::{Exclusions, Roi, mask_excludes, mask_polygons, parse_polygons};
 
     #[test]
     fn parse_polygons_skips_invalid() {
@@ -560,6 +616,20 @@ mod roi_tests {
     fn converts_to_pixels() {
         let roi = Roi::parse("25,50,75,100").unwrap();
         assert_eq!(roi.to_pixels(1920, 1080), (480, 540, 960, 540));
+    }
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::VerificationStatus;
+
+    #[test]
+    fn parses_unverifiable_status_without_treating_it_as_corrected() {
+        assert_eq!(
+            VerificationStatus::parse("unverifiable"),
+            Some(VerificationStatus::Unverifiable)
+        );
+        assert_ne!(VerificationStatus::Unverifiable.as_db_value(), "CORRECTED");
     }
 }
 

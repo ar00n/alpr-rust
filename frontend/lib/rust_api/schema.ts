@@ -88,6 +88,12 @@ export interface PlateRead {
   plate: string;
   /** @nullable */
   snapshot_image?: string | null;
+  /** @nullable */
+  plate_crop?: string | null;
+  /** @nullable */
+  plate_crop_enhanced?: string | null;
+  /** @nullable */
+  verification_status?: string | null;
   timestamp: string;
   was_allowed: boolean;
 }

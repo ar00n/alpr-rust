@@ -1,15 +1,15 @@
 use axum::{
+    Extension, Json,
     extract::{Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
-    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
     error::{AppError, AppErrorResponse},
-    models::{PlateRead, User, VerifyPlatePayload},
+    models::{PlateRead, User, VerificationStatus, VerifyPlatePayload},
     state::AppState,
 };
 
@@ -25,7 +25,7 @@ pub struct PaginationParams {
     pub from: Option<String>,
     /// Tanggal akhir (YYYY-MM-DD), inklusif.
     pub to: Option<String>,
-    /// Filter status: unverified | verified | corrected | uncertain ('?').
+    /// Filter status: unverified | verified | corrected | uncertain | unverifiable ('?').
     pub status: Option<String>,
     /// Hanya yang confidence-nya di bawah nilai ini (0..1, mis. 0.8 = <80%).
     pub max_confidence: Option<f32>,
@@ -70,13 +70,26 @@ pub async fn get_history_handler(
     let limit = per_page as i64;
 
     let search_pattern = params.plate.as_ref().map(|p| format!("%{p}%"));
-    let from = params.from.as_deref().map(str::trim).filter(|v| !v.is_empty());
-    let to = params.to.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let from = params
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let to = params
+        .to
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
     let status = params
         .status
         .as_deref()
         .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| matches!(v.as_str(), "unverified" | "verified" | "corrected" | "uncertain"));
+        .filter(|v| {
+            matches!(
+                v.as_str(),
+                "unverified" | "verified" | "corrected" | "uncertain" | "unverifiable"
+            )
+        });
     // Terima 0..1 atau persen (mis. 80 -> 0.8); nilai <= 0 diabaikan.
     let max_conf = params
         .max_confidence
@@ -93,10 +106,11 @@ pub async fn get_history_handler(
           AND (?3 IS NULL OR date(timestamp) >= date(?3))
           AND (?4 IS NULL OR date(timestamp) <= date(?4))
           AND (?5 IS NULL OR (
-                (?5 = 'unverified' AND is_correct IS NULL)
-             OR (?5 = 'verified' AND is_correct = 1)
-             OR (?5 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
-             OR (?5 = 'uncertain' AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
+                (?5 = 'unverified' AND is_correct IS NULL AND COALESCE(verification_status, '') <> 'UNVERIFIABLE')
+             OR (?5 = 'unverifiable' AND verification_status = 'UNVERIFIABLE')
+             OR (?5 = 'verified' AND (verification_status = 'VERIFIED' OR (verification_status IS NULL AND is_correct = 1)))
+             OR (?5 = 'corrected' AND (verification_status = 'CORRECTED' OR (verification_status IS NULL AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')))
+             OR (?5 = 'uncertain' AND verification_status IS NULL AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
           ))
           AND (?6 IS NULL OR confidence < ?6)
         "#,
@@ -123,8 +137,10 @@ pub async fn get_history_handler(
             camera_id,
             plate_raw,
             plate_crop,
+            plate_crop_enhanced,
             is_correct,
             corrected_plate,
+            verification_status,
             verified_at,
             raw_scores,
             detection_status,
@@ -143,10 +159,11 @@ pub async fn get_history_handler(
           AND (?5 IS NULL OR date(timestamp) >= date(?5))
           AND (?6 IS NULL OR date(timestamp) <= date(?6))
           AND (?7 IS NULL OR (
-                (?7 = 'unverified' AND is_correct IS NULL)
-             OR (?7 = 'verified' AND is_correct = 1)
-             OR (?7 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
-             OR (?7 = 'uncertain' AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
+                (?7 = 'unverified' AND is_correct IS NULL AND COALESCE(verification_status, '') <> 'UNVERIFIABLE')
+             OR (?7 = 'unverifiable' AND verification_status = 'UNVERIFIABLE')
+             OR (?7 = 'verified' AND (verification_status = 'VERIFIED' OR (verification_status IS NULL AND is_correct = 1)))
+             OR (?7 = 'corrected' AND (verification_status = 'CORRECTED' OR (verification_status IS NULL AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')))
+             OR (?7 = 'uncertain' AND verification_status IS NULL AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
           ))
           AND (?8 IS NULL OR confidence < ?8)
         ORDER BY id DESC
@@ -190,88 +207,125 @@ pub async fn get_history_handler(
     security(("bearer_auth" = [])),
     tag = "History"
 )]
-/// Verifikasi manusia: plat benar / salah, dan plat yang seharusnya.
+/// Verifikasi manusia: plat benar / salah, plat yang seharusnya, atau tidak dapat diverifikasi.
 pub async fn verify_plate(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
     Path(id): Path<i64>,
     Json(payload): Json<VerifyPlatePayload>,
 ) -> Result<Json<PlateRead>, AppError> {
-    let corrected = match payload.correct {
-        true => None,
-        false => {
-            let raw = payload
-                .corrected_plate
-                .as_deref()
-                .ok_or_else(|| AppError::bad_request("Isi plat yang benar untuk koreksi"))?;
-            // '?' harus lewat jalur pola; normalize_plate biasa akan membuang '?'.
-            let normalized = if raw.contains('?') {
-                crate::lpr::plate::normalize_plate_pattern(raw)
-            } else {
-                crate::lpr::plate::normalize_plate(raw)
-            }
-            .ok_or_else(|| {
+    let requested_status = match payload.verification_status.as_deref() {
+        None => None,
+        Some(value) => Some(
+            VerificationStatus::parse(value)
+                .ok_or_else(|| AppError::bad_request("Status verifikasi tidak valid"))?,
+        ),
+    };
+
+    if requested_status == Some(VerificationStatus::Unverifiable) {
+        sqlx::query(
+            "UPDATE plate_reads
+             SET is_correct = NULL,
+                 corrected_plate = NULL,
+                 verification_status = ?,
+                 verified_at = CURRENT_TIMESTAMP
+             WHERE id = ?",
+        )
+        .bind(VerificationStatus::Unverifiable.as_db_value())
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    } else {
+        let corrected = match payload.correct {
+            true => None,
+            false => {
+                let raw = payload
+                    .corrected_plate
+                    .as_deref()
+                    .ok_or_else(|| AppError::bad_request("Isi plat yang benar untuk koreksi"))?;
+                // '?' harus lewat jalur pola; normalize_plate biasa akan membuang '?'.
+                let normalized = if raw.contains('?') {
+                    crate::lpr::plate::normalize_plate_pattern(raw)
+                } else {
+                    crate::lpr::plate::normalize_plate(raw)
+                }
+                .ok_or_else(|| {
                     AppError::bad_request(
                         "Plat koreksi tidak berbentuk plat RI (boleh pakai '?' untuk huruf/angka yang tidak yakin)",
                     )
                 })?;
-            Some(normalized)
-        }
-    };
-
-    let status = if payload.correct { "VERIFIED" } else { "CORRECTED" };
-
-    // Pembelajaran dari koreksi: simpan pasangan (bacaan OCR salah -> plat benar)
-    // supaya bacaan berikutnya langsung dibetulkan; atau hapus entri bila plat
-    // dinyatakan sudah benar.
-    if let Some(corrected_plate) = &corrected {
-        if let Some(raw_plate) =
-            sqlx::query_scalar::<_, String>("SELECT plate FROM plate_reads WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&state.db)
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))?
-        {
-            // Pola dengan '?' tidak dipakai untuk kamus belajar OCR (belum lengkap).
-            if !corrected_plate.contains('?') && !raw_plate.contains('?') && &raw_plate != corrected_plate {
-                sqlx::query(
-                    "INSERT INTO plate_corrections (raw, corrected, hits) VALUES (?, ?, 0) \
-                     ON CONFLICT(raw) DO UPDATE SET corrected = excluded.corrected, \
-                     updated_at = CURRENT_TIMESTAMP",
-                )
-                .bind(&raw_plate)
-                .bind(corrected_plate)
-                .execute(&state.db)
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))?;
-
+                Some(normalized)
             }
+        };
+
+        let status = if payload.correct {
+            VerificationStatus::Verified
+        } else {
+            VerificationStatus::Corrected
+        };
+
+        // Pembelajaran dari koreksi: simpan pasangan (bacaan OCR salah -> plat benar)
+        // supaya bacaan berikutnya langsung dibetulkan; atau hapus entri bila plat
+        // dinyatakan sudah benar.
+        if let Some(corrected_plate) = &corrected {
+            if let Some(raw_plate) =
+                sqlx::query_scalar::<_, String>("SELECT plate FROM plate_reads WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .map_err(|e| AppError::internal(e.to_string()))?
+            {
+                // Pola dengan '?' tidak dipakai untuk kamus belajar OCR (belum lengkap).
+                if !corrected_plate.contains('?')
+                    && !raw_plate.contains('?')
+                    && &raw_plate != corrected_plate
+                {
+                    sqlx::query(
+                        "INSERT INTO plate_corrections (raw, corrected, hits) VALUES (?, ?, 0) \
+                         ON CONFLICT(raw) DO UPDATE SET corrected = excluded.corrected, \
+                         updated_at = CURRENT_TIMESTAMP",
+                    )
+                    .bind(&raw_plate)
+                    .bind(corrected_plate)
+                    .execute(&state.db)
+                    .await
+                    .map_err(|e| AppError::internal(e.to_string()))?;
+                }
+            }
+        } else {
+            sqlx::query(
+                "DELETE FROM plate_corrections WHERE raw = (SELECT plate FROM plate_reads WHERE id = ?)",
+            )
+            .bind(id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))?;
         }
-    } else {
+
         sqlx::query(
-            "DELETE FROM plate_corrections WHERE raw = (SELECT plate FROM plate_reads WHERE id = ?)",
+            "UPDATE plate_reads
+             SET is_correct = ?,
+                 corrected_plate = ?,
+                 verification_status = ?,
+                 verified_at = CURRENT_TIMESTAMP,
+                 detection_status = ?
+             WHERE id = ?",
         )
+        .bind(payload.correct)
+        .bind(&corrected)
+        .bind(status.as_db_value())
+        .bind(status.as_db_value())
         .bind(id)
         .execute(&state.db)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
     }
 
-    sqlx::query(
-        "UPDATE plate_reads SET is_correct = ?, corrected_plate = ?, verified_at = CURRENT_TIMESTAMP,          detection_status = ? WHERE id = ?",
-    )
-    .bind(payload.correct)
-    .bind(&corrected)
-    .bind(status)
-    .bind(id)
-    .execute(&state.db)
-    .await
-    .map_err(|e| AppError::internal(e.to_string()))?;
-
     let read = sqlx::query_as::<_, PlateRead>(
         r#"
         SELECT id, plate, confidence, snapshot_image, timestamp, was_allowed, camera_id,
-               plate_raw, plate_crop, is_correct, corrected_plate, verified_at, raw_scores,
+               plate_raw, plate_crop, plate_crop_enhanced, is_correct, corrected_plate, verification_status, verified_at, raw_scores,
                detection_status, captured_at, processed_at, created_at,
                processing_latency_ms, queue_latency_ms, engine, ocr_model, bbox, source_timestamp
         FROM plate_reads WHERE id = ?
@@ -312,9 +366,14 @@ pub async fn export_dataset(
 ) -> Result<Response, AppError> {
     let limit = params.limit.unwrap_or(2000).clamp(1, 10_000) as i64;
 
-    let rows: Vec<(String, Option<String>, Option<String>, Option<bool>, Option<String>)> =
-        sqlx::query_as(
-            r#"
+    let rows: Vec<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Option<String>,
+    )> = sqlx::query_as(
+        r#"
             SELECT plate, plate_raw, corrected_plate, is_correct, plate_crop
             FROM plate_reads
             WHERE plate_crop IS NOT NULL
@@ -323,20 +382,24 @@ pub async fn export_dataset(
             ORDER BY id DESC
             LIMIT ?2
             "#,
-        )
-        .bind(params.camera_id)
-        .bind(limit)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?;
+    )
+    .bind(params.camera_id)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
 
-    let mut csv = String::from("file,label,plate_ocr,plate_raw
-");
+    let mut csv = String::from(
+        "file,label,plate_ocr,plate_raw
+",
+    );
     let mut exported = 0usize;
 
     for (plate, raw, corrected, is_correct, crop) in rows {
         let Some(crop) = crop else { continue };
-        let Some(is_correct) = is_correct else { continue };
+        let Some(is_correct) = is_correct else {
+            continue;
+        };
 
         // Label: plat apa adanya kalau benar, atau plat koreksi kalau salah.
         let label = if is_correct {
@@ -414,8 +477,16 @@ pub async fn export_dataset_zip(
 ) -> Result<Response, AppError> {
     let limit = params.limit.unwrap_or(2000).clamp(1, 5000) as i64;
     let search_pattern = params.plate.as_ref().map(|p| format!("%{}%", p.trim()));
-    let from = params.from.as_deref().map(str::trim).filter(|v| !v.is_empty());
-    let to = params.to.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let from = params
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let to = params
+        .to
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
     let status = params
         .status
         .as_deref()
@@ -440,9 +511,9 @@ pub async fn export_dataset_zip(
               AND (?4 IS NULL OR plate LIKE ?4)
               AND (?5 IS NULL OR confidence < ?5)
               AND (?6 IS NULL OR (
-                    (?6 = 'verified' AND is_correct = 1)
-                 OR (?6 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
-                 OR (?6 = 'uncertain' AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
+                    (?6 = 'verified' AND (verification_status = 'VERIFIED' OR (verification_status IS NULL AND is_correct = 1)))
+                 OR (?6 = 'corrected' AND (verification_status = 'CORRECTED' OR (verification_status IS NULL AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')))
+                 OR (?6 = 'uncertain' AND verification_status IS NULL AND (COALESCE(corrected_plate, '') LIKE '%?%' OR (is_correct IS NULL AND (COALESCE(plate, '') LIKE '%?%' OR detection_status = 'UNCERTAIN'))))
               ))
             ORDER BY id DESC
             LIMIT ?7
@@ -467,7 +538,9 @@ pub async fn export_dataset_zip(
 
     for (plate, raw, corrected, is_correct, crop, model) in rows {
         let Some(crop) = crop else { continue };
-        let Some(is_correct) = is_correct else { continue };
+        let Some(is_correct) = is_correct else {
+            continue;
+        };
         let label = if is_correct {
             plate.clone()
         } else {
@@ -518,10 +591,15 @@ pub async fn export_dataset_zip(
         skipped
     );
     let mut headers = axum::http::HeaderMap::new();
-    headers.insert(axum::http::header::CONTENT_TYPE, "application/zip".parse().unwrap());
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        "application/zip".parse().unwrap(),
+    );
     headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
-        "attachment; filename=\"plate-dataset.zip\"".parse().unwrap(),
+        "attachment; filename=\"plate-dataset.zip\""
+            .parse()
+            .unwrap(),
     );
     Ok((headers, bytes).into_response())
 }

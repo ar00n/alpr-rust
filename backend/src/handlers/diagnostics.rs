@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 
 use crate::state::AppState;
 
@@ -25,7 +25,11 @@ fn cpu_sample() -> Option<(u64, u64)> {
 
 fn cores() -> Option<usize> {
     let stat = std::fs::read_to_string("/proc/stat").ok()?;
-    Some(stat.lines().filter(|l| l.starts_with("cpu") && !l.starts_with("cpu ")).count())
+    Some(
+        stat.lines()
+            .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
+            .count(),
+    )
 }
 
 fn loadavg() -> Option<(f64, f64, f64)> {
@@ -108,7 +112,11 @@ fn db_bytes() -> u64 {
 
 fn disk_usage(path: &str) -> Option<(u64, u64, u64)> {
     // `df -k` tersedia di image runtime (coreutils); tanpa dependency tambahan.
-    let output = std::process::Command::new("df").arg("-k").arg(path).output().ok()?;
+    let output = std::process::Command::new("df")
+        .arg("-k")
+        .arg(path)
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().nth(1)?;
     let fields: Vec<&str> = line.split_whitespace().collect();
@@ -170,7 +178,7 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
                COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS verified,
                COALESCE(SUM(CASE WHEN is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%' THEN 1 ELSE 0 END), 0) AS corrected,
                COALESCE(SUM(CASE WHEN detection_status = 'UNCERTAIN' OR corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain,
-               COALESCE(SUM(CASE WHEN is_correct IS NULL THEN 1 ELSE 0 END), 0) AS unverified
+               COALESCE(SUM(CASE WHEN is_correct IS NULL AND COALESCE(verification_status, '') <> 'UNVERIFIABLE' THEN 1 ELSE 0 END), 0) AS unverified
         FROM plate_reads
         WHERE timestamp >= datetime('now', '-14 day')
         GROUP BY d, eng, camera_id
@@ -202,18 +210,20 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
 
     let accuracy_daily: Vec<serde_json::Value> = daily
         .into_iter()
-        .map(|(date, engine, camera_id, total, verified, corrected, uncertain, unverified)| {
-            serde_json::json!({
-                "date": date,
-                "engine": engine,
-                "camera_id": camera_id,
-                "total": total,
-                "verified": verified,
-                "corrected": corrected,
-                "uncertain": uncertain,
-                "unverified": unverified,
-            })
-        })
+        .map(
+            |(date, engine, camera_id, total, verified, corrected, uncertain, unverified)| {
+                serde_json::json!({
+                    "date": date,
+                    "engine": engine,
+                    "camera_id": camera_id,
+                    "total": total,
+                    "verified": verified,
+                    "corrected": corrected,
+                    "uncertain": uncertain,
+                    "unverified": unverified,
+                })
+            },
+        )
         .collect();
     let accuracy_models: Vec<serde_json::Value> = by_model
         .into_iter()

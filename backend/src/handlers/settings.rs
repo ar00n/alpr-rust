@@ -4,7 +4,7 @@ use crate::{
     error::{AppError, AppErrorResponse},
     models::{
         GateEnabledPayload, UpdateMinConfidencePayload, UpdateTrimHistoryPayload,
-        UpdateTrimSnapshotsPayload, User, WebhookEnabledPayload,
+        UpdateTrimSnapshotsPayload, UpscaleEnabledPayload, User, WebhookEnabledPayload,
     },
     state::AppState,
 };
@@ -313,4 +313,69 @@ pub async fn update_webhook_enabled(
     Ok(Json(
         serde_json::json!({"status": "success", "webhook_enabled": payload.webhook_enabled}),
     ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/settings/upscale",
+    responses(
+        (status = 200, description = "Status saklar enhanced crop", body = UpscaleEnabledPayload),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Settings"
+)]
+pub async fn get_upscale_enabled(
+    State(_state): State<AppState>,
+    Extension(_user): Extension<User>,
+) -> Json<UpscaleEnabledPayload> {
+    Json(UpscaleEnabledPayload {
+        upscale_enabled: crate::config::bool_var("UPSCALE_ENABLED", false),
+    })
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/settings/upscale",
+    request_body = UpscaleEnabledPayload,
+    responses(
+        (status = 200, description = "Saklar enhanced crop diperbarui", body = Object),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 403, description = "Forbidden (Admin only)", body = AppErrorResponse),
+        (status = 500, description = "Database error", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Settings"
+)]
+pub async fn update_upscale_enabled(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<UpscaleEnabledPayload>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let value = payload.upscale_enabled.to_string();
+    update_db_setting(&state.db, "tune.UPSCALE_ENABLED", Some(value.clone())).await?;
+    crate::config::set_override("UPSCALE_ENABLED", Some(&value));
+    tracing::info!(
+        "[UPSCALE] enhanced crop {}",
+        if payload.upscale_enabled { "diaktifkan" } else { "dimatikan" }
+    );
+    Ok(Json(serde_json::json!({
+        "status": "success",
+        "upscale_enabled": payload.upscale_enabled
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::models::UpscaleEnabledPayload;
+
+    #[test]
+    fn upscale_payload_uses_stable_api_field_name() {
+        let payload = UpscaleEnabledPayload {
+            upscale_enabled: false,
+        };
+        let json = serde_json::to_value(payload).unwrap();
+        assert_eq!(json["upscale_enabled"], false);
+    }
 }

@@ -5,6 +5,14 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Archive,
   Search,
   Loader2,
   ChevronLeft,
@@ -25,8 +33,10 @@ type PlateReadWithCamera = PlateRead & {
   camera_id?: number | null;
   plate_raw?: string | null;
   plate_crop?: string | null;
+  plate_crop_enhanced?: string | null;
   is_correct?: boolean | null;
   corrected_plate?: string | null;
+  verification_status?: string | null;
   raw_scores?: string | null;
 };
 
@@ -97,10 +107,33 @@ function VerifyCell({
     );
   }
 
+  if (plate.verification_status?.toUpperCase() === 'UNVERIFIABLE') {
+    return (
+      <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Archive size={14} />
+        Tidak dapat diverifikasi
+      </span>
+    );
+  }
+
   const markCorrect = async () => {
     setBusy(true);
     try {
       await verifyPlate(plate.id as number, true);
+      onDone?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const markUnverifiable = async () => {
+    setBusy(true);
+    try {
+      await AXIOS_INSTANCE.patch(`/api/history/${plate.id}/verify`, {
+        correct: false,
+        corrected_plate: null,
+        verification_status: 'unverifiable',
+      });
       onDone?.();
     } finally {
       setBusy(false);
@@ -128,6 +161,16 @@ function VerifyCell({
         >
           <X size={12} /> Koreksi
         </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
+          disabled={busy}
+          onClick={markUnverifiable}
+          title="Simpan, tetapi keluarkan dari daftar yang menunggu verifikasi"
+        >
+          <Archive size={12} /> Tidak dapat diverifikasi
+        </Button>
       </div>
       <PlateCorrectDialog
         plate={plate}
@@ -142,6 +185,7 @@ function VerifyCell({
 function SnapshotImage({ snapshotImage }: { snapshotImage?: string | null }) {
   const { image, isLoading } = useSnapshot(snapshotImage ?? '');
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     if (!image) {
@@ -177,16 +221,42 @@ function SnapshotImage({ snapshotImage }: { snapshotImage?: string | null }) {
   }
 
   return (
-    <img
-      src={imageUrl}
-      alt="Car snapshot"
-      className="h-16 w-24 sm:h-20 sm:w-36 object-cover rounded shadow-sm border shrink-0"
-      onClick={(e) => {
-        e.stopPropagation();
-        window.open(imageUrl, '_blank');
-      }}
-      style={{ cursor: 'pointer' }}
-    />
+    <>
+      <button
+        type="button"
+        className="group relative block h-16 w-24 shrink-0 overflow-hidden rounded border shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:h-20 sm:w-36"
+        onClick={(e) => {
+          e.stopPropagation();
+          setPreviewOpen(true);
+        }}
+        aria-label="Perbesar foto kendaraan"
+      >
+        <img
+          src={imageUrl}
+          alt="Car snapshot"
+          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03] group-focus-visible:scale-[1.03]"
+        />
+        <span className="pointer-events-none absolute inset-x-1 bottom-1 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+          Perbesar
+        </span>
+      </button>
+
+      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+        <DialogContent className="max-h-[calc(100vh-2rem)] max-w-[calc(100%-1rem)] gap-2 overflow-hidden border-white/10 bg-black/95 p-2 text-white sm:max-w-5xl sm:p-3">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Foto kendaraan</DialogTitle>
+            <DialogDescription>Pratinjau foto kendaraan dari History.</DialogDescription>
+          </DialogHeader>
+          <div className="flex max-h-[calc(100vh-5rem)] min-h-24 items-center justify-center overflow-hidden rounded-lg bg-black/40">
+            <img
+              src={imageUrl}
+              alt="Foto kendaraan diperbesar"
+              className="max-h-[calc(100vh-5rem)] w-full object-contain"
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -351,6 +421,7 @@ export default function History({
             <option value="verified">Sudah benar</option>
             <option value="corrected">Sudah dikoreksi</option>
             <option value="uncertain">Masih ragu (?)</option>
+            <option value="unverifiable">Tidak dapat diverifikasi</option>
           </select>
           <div className="relative">
             <Input
@@ -422,7 +493,9 @@ export default function History({
               <div key={p.id} className="p-3 border rounded-lg flex items-center gap-3 bg-card shadow-sm">
                 <SnapshotImage
                   snapshotImage={
-                    (p as PlateReadWithCamera).plate_crop ?? p.snapshot_image
+                    (p as PlateReadWithCamera).plate_crop_enhanced ??
+                    (p as PlateReadWithCamera).plate_crop ??
+                    p.snapshot_image
                   }
                 />
                 <div className="flex-1 min-w-0 space-y-1">
@@ -493,8 +566,10 @@ export default function History({
                   <TableRow key={p.id}>
                     <TableCell>
                       <SnapshotImage
-                  snapshotImage={
-                    (p as PlateReadWithCamera).plate_crop ?? p.snapshot_image
+                   snapshotImage={
+                     (p as PlateReadWithCamera).plate_crop_enhanced ??
+                     (p as PlateReadWithCamera).plate_crop ??
+                     p.snapshot_image
                   }
                 />
                     </TableCell>

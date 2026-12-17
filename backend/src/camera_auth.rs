@@ -105,7 +105,7 @@ pub fn build_url(camera: &Camera, key: &[u8]) -> String {
 /// ke kolom terenkripsi.
 pub async fn migrate_plaintext(db: &Pool<Sqlite>, key: &[u8]) -> Result<(), AppError> {
     let cameras: Vec<Camera> = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom FROM cameras",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom, batch_enabled, batch_idle_secs FROM cameras",
     )
     .fetch_all(db)
     .await

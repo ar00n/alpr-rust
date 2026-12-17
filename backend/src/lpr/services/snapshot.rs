@@ -1,6 +1,8 @@
 use crate::models::VideoFrame;
 use image::{DynamicImage, ImageBuffer, Rgb};
 use std::fs;
+use std::path::Path;
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 use webp::Encoder;
 
@@ -107,6 +109,61 @@ pub async fn save_crop(
     .await
     .ok()
     .flatten()
+}
+
+/// Buat crop turunan Real-ESRGAN untuk review visual.
+///
+/// File crop asli tidak pernah ditimpa dan kegagalan sidecar tidak menggagalkan
+/// penyimpanan event utama.
+pub async fn upscale_crop(crop_path: Option<&str>, snapshot_dir: &str) -> Option<String> {
+    if !crate::config::bool_var("UPSCALE_ENABLED", false) {
+        return None;
+    }
+
+    let crop_name = crop_path?;
+    let source_name = Path::new(crop_name).file_name()?.to_str()?;
+    let input = tokio::fs::read(Path::new(snapshot_dir).join(source_name))
+        .await
+        .ok()?;
+    if input.is_empty() || input.len() > 8 * 1024 * 1024 {
+        tracing::warn!("[UPSCALE] crop diabaikan karena ukuran tidak valid");
+        return None;
+    }
+
+    let url = std::env::var("UPSCALE_URL")
+        .unwrap_or_else(|_| "http://alpr-ocr:8000/upscale".to_string());
+    let timeout_secs = crate::config::u64_var("UPSCALE_TIMEOUT_SECS", 30).clamp(1, 120);
+    let response = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        reqwest::Client::new()
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "image/webp")
+            .body(input)
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+
+    if !response.status().is_success() {
+        tracing::debug!("[UPSCALE] sidecar mengembalikan {}", response.status());
+        return None;
+    }
+    if response.content_length().unwrap_or(0) > 12 * 1024 * 1024 {
+        tracing::warn!("[UPSCALE] respons sidecar terlalu besar");
+        return None;
+    }
+    let output = response.bytes().await.ok()?;
+    if output.is_empty() || output.len() > 12 * 1024 * 1024 {
+        return None;
+    }
+
+    let stem = Path::new(source_name).file_stem()?.to_str()?;
+    let enhanced_name = format!("{stem}_esrgan.webp");
+    tokio::fs::write(Path::new(snapshot_dir).join(&enhanced_name), &output)
+        .await
+        .ok()?;
+    Some(enhanced_name)
 }
 
 /// Hapus file tertua sampai batas ukuran terpenuhi, kecuali `protected`

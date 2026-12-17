@@ -12,7 +12,9 @@ import os
 import cv2
 import numpy as np
 from fast_alpr import ALPR
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+
+from upscale import MAX_INPUT_BYTES, get_upscaler, validate_image_bytes
 
 DETECTOR_MODEL = os.getenv("DETECTOR_MODEL", "yolo-v9-t-384-license-plate-end2end")
 OCR_MODEL = os.getenv("OCR_MODEL", "cct-xs-v2-global-model")
@@ -40,6 +42,11 @@ def health():
     return {"status": "ok", "detector": DETECTOR_MODEL, "ocr": OCR_MODEL, "conf": CONF_THRESH}
 
 
+@app.get("/upscale/health")
+def upscale_health():
+    return {"status": "ok", "model": os.path.basename(os.getenv("ESRGAN_MODEL", ""))}
+
+
 @app.post("/detect")
 async def detect(request: Request):
     data = await request.body()
@@ -63,3 +70,17 @@ async def detect(request: Request):
         )
 
     return {"plates": plates}
+
+
+@app.post("/upscale")
+async def upscale(request: Request):
+    data = await request.body()
+    if not data or len(data) > MAX_INPUT_BYTES:
+        raise HTTPException(status_code=413, detail="Image is empty or too large")
+    try:
+        output = get_upscaler().enhance_bytes(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Upscaler unavailable") from exc
+    return Response(content=output, media_type="image/webp")

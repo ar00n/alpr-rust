@@ -22,6 +22,8 @@ const emptyForm = {
   exclude_polygons: '',
   lpr_engine: '',
   display_zoom: false,
+  batch_enabled: false,
+  batch_idle_secs: 20,
 };
 
 const ROI_PRESETS: { label: string; value: string }[] = [
@@ -78,6 +80,8 @@ export default function CamerasSettings() {
       exclude_polygons: camera.exclude_polygons ?? '',
       lpr_engine: camera.lpr_engine ?? '',
       display_zoom: Boolean(camera.display_zoom),
+      batch_enabled: Boolean(camera.batch_enabled),
+      batch_idle_secs: camera.batch_idle_secs ?? 20,
     });
     setError(null);
     setSuccess(null);
@@ -157,6 +161,11 @@ export default function CamerasSettings() {
                     {camera.lpr_engine && (
                       <Badge variant="outline" className="text-[10px]">
                         LPR: {camera.lpr_engine}
+                      </Badge>
+                    )}
+                    {camera.batch_enabled && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        batch {camera.batch_idle_secs}s
                       </Badge>
                     )}
                   </p>
@@ -347,6 +356,49 @@ export default function CamerasSettings() {
               </span>
             </span>
           </label>
+
+          <div className="space-y-2 rounded-md border p-3">
+            <label className="flex items-start gap-2 text-sm text-muted-foreground">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4"
+                checked={form.batch_enabled}
+                onChange={(e) => setForm({ ...form, batch_enabled: e.target.checked })}
+              />
+              <span>
+                <span className="font-medium text-foreground">
+                  Gabungkan bacaan menjadi satu transaksi
+                </span>
+                <span className="block text-xs">
+                  Kandidat OCR yang berubah-ubah tetapi berada di posisi kendaraan yang sama
+                  dikumpulkan dulu. Hasil yang tidak stabil ditandai <b>UNCERTAIN</b> dan tidak
+                  memicu gerbang/notifikasi.
+                </span>
+              </span>
+            </label>
+            {form.batch_enabled && (
+              <div className="space-y-1.5 pl-6">
+                <Label htmlFor="camBatchIdle">Jeda selesai batch (detik)</Label>
+                <Input
+                  id="camBatchIdle"
+                  type="number"
+                  min={5}
+                  max={120}
+                  value={form.batch_idle_secs}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      batch_idle_secs: Math.min(120, Math.max(5, Number(e.target.value) || 20)),
+                    })
+                  }
+                />
+                <p className="text-xs text-muted-foreground">
+                  Batch ditutup setelah tidak ada kandidat baru selama waktu ini. Disarankan 15–30
+                  detik untuk kamera kendaraan yang berhenti.
+                </p>
+              </div>
+            )}
+          </div>
 
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
             <input

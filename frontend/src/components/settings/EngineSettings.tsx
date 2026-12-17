@@ -43,6 +43,19 @@ export default function EngineSettings() {
   });
   const webhookEnabled = webhookQuery.data?.webhook_enabled ?? true;
 
+  // Saklar gambar turunan Real-ESRGAN (original tetap disimpan).
+  const upscaleQuery = useQuery({
+    queryKey: ['upscale-enabled'],
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ upscale_enabled: boolean }>('/api/settings/upscale').then((r) => r.data),
+  });
+  const upscaleMutation = useMutation({
+    mutationFn: (upscale_enabled: boolean) =>
+      AXIOS_INSTANCE.put('/api/settings/upscale', { upscale_enabled }).then((r) => r.data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['upscale-enabled'] }),
+  });
+  const upscaleEnabled = upscaleQuery.data?.upscale_enabled ?? true;
+
   // Min Confidence State & Hooks
   const { data: confidenceData, isLoading: isLoadingConfidence } = useGetMinConfidence();
   const updateConfidenceMutation = useUpdateMinConfidence();
@@ -108,6 +121,23 @@ export default function EngineSettings() {
               <span className="block text-xs text-muted-foreground">
                 Hanya untuk plat yang ada di daftar izin, dan hanya aksi berjenis “gerbang”.
                 Biarkan mati kalau belum dipakai.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={upscaleEnabled}
+              disabled={upscaleQuery.isLoading || upscaleMutation.isPending}
+              onChange={(e) => upscaleMutation.mutate(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Simpan gambar enhanced (ESRGAN)</span>
+              <span className="block text-xs text-muted-foreground">
+                Membuat crop 4× untuk bantuan visual. Original dan crop asli tetap disimpan;
+                enhanced bukan bukti asli.
               </span>
             </span>
           </label>

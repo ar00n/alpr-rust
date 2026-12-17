@@ -4,6 +4,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 
+use super::batch::{BatchEntry, BBox, PlateBatch};
 use crate::lpr::fastalpr::FastAlprClient;
 use crate::lpr::pipeline::{LprPipeline, PlateCandidate};
 use crate::lpr::services::{db, gate, snapshot};
@@ -94,6 +95,10 @@ pub fn start_lpr_system(
         let pass_cache: Cache<i64, (String, std::time::Instant)> = Cache::builder()
             .time_to_idle(Duration::from_secs(3600))
             .build();
+        // Batch kendaraan per kamera: kandidat OCR yang berbeda tetapi berada pada
+        // posisi plat yang sama ditahan sampai kendaraan tidak terlihat lagi.
+        let mut plate_batches: std::collections::HashMap<i64, PlateBatch<PlateEvent>> =
+            std::collections::HashMap::new();
 
         // Kamus koreksi hasil belajar dari koreksi manusia (dimuat ulang tiap 5 dtk).
         let mut corrections: std::collections::HashMap<String, String> =
@@ -101,11 +106,13 @@ pub fn start_lpr_system(
         // Pilihan mesin LPR per kamera (None = ikut global LPR_ENGINE).
         let mut camera_engines: std::collections::HashMap<i64, Option<String>> =
             std::collections::HashMap::new();
+        let mut camera_batch_idle: std::collections::HashMap<i64, u64> =
+            std::collections::HashMap::new();
         let mut corrections_at = std::time::Instant::now() - Duration::from_secs(60);
 
         let rt = tokio::runtime::Handle::current();
 
-        loop {
+        'frames: loop {
             // Satu antrean untuk semua kamera: frame mana pun yang siap, diproses.
             let next = rt.block_on(async {
                 tokio::select! {
@@ -117,6 +124,10 @@ pub fn start_lpr_system(
             let Some((camera_id, roi, excludes, frame)) = next else {
                 break;
             };
+
+            if !flush_due_batches(&mut plate_batches, std::time::Instant::now(), &event_tx) {
+                break;
+            }
 
             // Muat ulang tiap 5 dtk, atau segera bila kamera baru belum ada di cache
             // (supaya pilihan mesin LPR kamera baru langsung berlaku di frame pertama).
@@ -131,12 +142,20 @@ pub fn start_lpr_system(
                     corrections = rows.into_iter().collect();
                 }
                 if let Ok(rows) = rt.block_on(
-                    sqlx::query_as::<_, (i64, Option<String>)>(
-                        "SELECT id, lpr_engine FROM cameras",
+                    sqlx::query_as::<_, (i64, Option<String>, bool, i64)>(
+                        "SELECT id, lpr_engine, batch_enabled, batch_idle_secs FROM cameras",
                     )
                     .fetch_all(&db_pool_corr),
                 ) {
-                    camera_engines = rows.into_iter().collect();
+                    camera_engines = rows
+                        .iter()
+                        .map(|(id, engine, _, _)| (*id, engine.clone()))
+                        .collect();
+                    camera_batch_idle = rows
+                        .into_iter()
+                        .filter(|(_, _, enabled, _)| *enabled)
+                        .map(|(id, _, _, idle)| (id, idle.clamp(5, 120) as u64))
+                        .collect();
                 }
             }
 
@@ -320,6 +339,65 @@ pub fn start_lpr_system(
                                 confidence,
                                 camera_id
                             );
+                            continue;
+                        }
+
+                        if let Some(idle_secs) = camera_batch_idle.get(&camera_id).copied() {
+                            let bbox = BBox::new(
+                                candidate.bbox.x1,
+                                candidate.bbox.y1,
+                                candidate.bbox.x2,
+                                candidate.bbox.y2,
+                            );
+                            let event = PlateEvent {
+                                camera_id,
+                                plate: plate.clone(),
+                                raw_text: candidate.raw,
+                                raw_scores: candidate.raw_scores,
+                                confidence,
+                                bbox: (bbox.x1, bbox.y1, bbox.x2, bbox.y2),
+                                frame: frame.clone(),
+                                captured_at: frame.captured_at,
+                                processed_at: chrono::Utc::now(),
+                                queue_latency_ms,
+                                processing_latency_ms,
+                                engine: engine_name.to_string(),
+                                ocr_model: Some(ocr_model_id.clone()),
+                                detection_status: if char_uncertain {
+                                    "UNCERTAIN".to_string()
+                                } else {
+                                    "CONFIRMED".to_string()
+                                },
+                            };
+                            let entry = BatchEntry::new(
+                                plate,
+                                confidence,
+                                bbox,
+                                event,
+                            );
+                            let observed_at = std::time::Instant::now();
+                            let joined = plate_batches
+                                .get_mut(&camera_id)
+                                .map(|batch| {
+                                    batch.try_add(entry.clone(), observed_at)
+                                })
+                                .unwrap_or(false);
+
+                            if !joined {
+                                if let Some(previous) = plate_batches.remove(&camera_id) {
+                                    if !send_finalized_batch(previous, &event_tx) {
+                                        break 'frames;
+                                    }
+                                }
+                                plate_batches.insert(
+                                    camera_id,
+                                    PlateBatch::new(
+                                        entry,
+                                        observed_at,
+                                        Duration::from_secs(idle_secs),
+                                    ),
+                                );
+                            }
                             continue;
                         }
 
@@ -544,11 +622,19 @@ pub fn start_lpr_system(
                             &snapshot_dir,
                         )
                         .await;
+                        let upscale_min_conf =
+                            crate::config::f32_var("UPSCALE_MIN_CONFIDENCE", 0.85).clamp(0.0, 1.0);
+                        let enhanced_crop_path = if event_for_db.confidence >= upscale_min_conf {
+                            snapshot::upscale_crop(crop_path.as_deref(), &snapshot_dir).await
+                        } else {
+                            None
+                        };
 
                         let read = db::log_read(
                             &event_for_db,
                             snapshot_path,
                             crop_path,
+                            enhanced_crop_path,
                             &db_for_db,
                         )
                         .await;
@@ -630,6 +716,46 @@ pub fn start_lpr_system(
             }
         }
     })
+}
+
+fn send_finalized_batch(
+    batch: PlateBatch<PlateEvent>,
+    event_tx: &mpsc::Sender<PlateEvent>,
+) -> bool {
+    let result = batch.finish();
+    let mut event = result.selected.payload;
+    if result.uncertain {
+        event.detection_status = "UNCERTAIN".to_string();
+    }
+    tracing::debug!(
+        "[LPR] batch kamera {} selesai: {} observasi, plat {}, status {}",
+        event.camera_id,
+        result.observation_count,
+        event.plate,
+        event.detection_status
+    );
+    event_tx.blocking_send(event).is_ok()
+}
+
+fn flush_due_batches(
+    batches: &mut std::collections::HashMap<i64, PlateBatch<PlateEvent>>,
+    now: std::time::Instant,
+    event_tx: &mpsc::Sender<PlateEvent>,
+) -> bool {
+    let due_ids: Vec<i64> = batches
+        .iter()
+        .filter(|(_, batch)| batch.is_due(now))
+        .map(|(camera_id, _)| *camera_id)
+        .collect();
+
+    for camera_id in due_ids {
+        if let Some(batch) = batches.remove(&camera_id) {
+            if !send_finalized_batch(batch, event_tx) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Jarak edit (Levenshtein) antar dua teks plat — dipakai untuk mengelompokkan

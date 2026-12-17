@@ -16,7 +16,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Unduh model saat build -> runtime tidak butuh internet
 RUN python -c "from fast_alpr import ALPR; ALPR(detector_model='yolo-v9-t-384-license-plate-end2end', ocr_model='cct-xs-v2-global-model')"
 
-COPY app.py .
+RUN mkdir -p /app/models && python -c "import urllib.request; urllib.request.urlretrieve('https://huggingface.co/qualcomm/Real-ESRGAN-x4plus/resolve/1e64a4ca8e3ba0ffa7d31aa78ac507eea02c4a06/Real-ESRGAN-x4plus.onnx?download=true', '/app/models/Real-ESRGAN-x4plus.onnx')"
+
+COPY app.py upscale.py .
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \

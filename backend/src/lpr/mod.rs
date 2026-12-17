@@ -1,4 +1,5 @@
 mod detection;
+mod batch;
 pub mod fastalpr;
 mod pipeline;
 pub mod plate;

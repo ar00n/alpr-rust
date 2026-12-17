@@ -90,6 +90,10 @@ pub fn build_router(state: AppState) -> Router {
             handlers::update_webhook_enabled
         ))
         .routes(routes!(
+            handlers::get_upscale_enabled,
+            handlers::update_upscale_enabled
+        ))
+        .routes(routes!(
             handlers::add_custom_action,
             handlers::get_custom_actions,
             handlers::update_custom_action,

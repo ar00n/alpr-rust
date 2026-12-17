@@ -35,6 +35,11 @@ fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
     if !(1..=30).contains(&payload.fps) {
         return Err(AppError::bad_request("FPS kamera harus 1-30"));
     }
+    if !(5..=120).contains(&payload.batch_idle_secs) {
+        return Err(AppError::bad_request(
+            "Jeda grouping batch harus 5-120 detik",
+        ));
+    }
     if let Some(roi) = payload.roi.as_deref().filter(|r| !r.trim().is_empty()) {
         if crate::models::Roi::parse(roi).is_none() {
             return Err(AppError::bad_request(
@@ -132,7 +137,7 @@ pub async fn list_cameras(
     Extension(user): Extension<User>,
 ) -> Result<Json<Vec<CameraResponse>>, AppError> {
     let cameras = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom, batch_enabled, batch_idle_secs FROM cameras ORDER BY id",
     )
     .fetch_all(&state.db)
     .await
@@ -205,9 +210,9 @@ pub async fn create_camera(
 
     let camera = sqlx::query_as::<_, Camera>(
         r#"
-        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom
+        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom, batch_enabled, batch_idle_secs)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom, batch_enabled, batch_idle_secs
         "#,
     )
     .bind(payload.name.trim())
@@ -220,6 +225,8 @@ pub async fn create_camera(
     .bind(clean_engine(&payload))
     .bind(&auth_enc)
     .bind(payload.display_zoom)
+    .bind(payload.batch_enabled)
+    .bind(payload.batch_idle_secs as i64)
     .fetch_one(&state.db)
     .await
     .map_err(|e| AppError::internal(e.to_string()))?;
@@ -257,7 +264,7 @@ pub async fn update_camera(
 
     // Kredensial lama dipakai bila form tidak mengirim ulang (mis. hanya ubah ROI).
     let existing: Option<Camera> = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom FROM cameras WHERE id = ?",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom, batch_enabled, batch_idle_secs FROM cameras WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -302,9 +309,9 @@ pub async fn update_camera(
     let camera = sqlx::query_as::<_, Camera>(
         r#"
         UPDATE cameras
-        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, exclude_zones = ?, exclude_polygons = ?, lpr_engine = ?, rtsp_auth_enc = ?, display_zoom = ?
+        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, exclude_zones = ?, exclude_polygons = ?, lpr_engine = ?, rtsp_auth_enc = ?, display_zoom = ?, batch_enabled = ?, batch_idle_secs = ?
         WHERE id = ?
-        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom
+        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom, batch_enabled, batch_idle_secs
         "#,
     )
     .bind(payload.name.trim())
@@ -317,6 +324,8 @@ pub async fn update_camera(
     .bind(clean_engine(&payload))
     .bind(&auth_enc)
     .bind(payload.display_zoom)
+    .bind(payload.batch_enabled)
+    .bind(payload.batch_idle_secs as i64)
     .bind(id)
     .fetch_optional(&state.db)
     .await

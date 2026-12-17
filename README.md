@@ -238,6 +238,9 @@ mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key
 | `UNCONFIRMED_MIN_CONFIDENCE` | `0.85` | Ambang confidence kandidat UNCONFIRMED |
 | `UNCONFIRMED_RETENTION_HOURS` | `24` | Retensi khusus UNCONFIRMED |
 | `SNAPSHOT_QUALITY` | `70` | Kualitas WebP snapshot full-frame (evidence) |
+| `UPSCALE_ENABLED` | `true` (Compose) | Buat crop turunan enhanced setelah event CONFIRMED |
+| `UPSCALE_URL` / `UPSCALE_TIMEOUT_SECS` | `http://alpr-ocr:8000/upscale` / `30` | Sidecar Real-ESRGAN dan batas waktu proses |
+| `UPSCALE_MIN_CONFIDENCE` | `0.85` | Confidence minimum untuk membuat crop enhanced |
 | `PLATE_DETECTOR_CONF` | `0.45` | Ambang skor detektor; turunkan (mis. 0.2) untuk plat kecil — pakai ROI ketat agar FP tidak naik |
 | `PLATE_TILE_GRID` | `1` | `2`+ = deteksi per-tile N×N di dalam ROI (plat kecil dapat lebih banyak piksel). Biaya: N² inferensi per frame. **Belum terbukti lebih baik dari ROI ketat pada uji sintetis** — aktifkan hanya setelah diukur dengan frame nyata |
 | `PLATE_TILE_OVERLAP` | `0.15` | Overlap antar tile (fraksi 0–0.4) |
@@ -256,7 +259,7 @@ Env di bawah tetap didukung sebagai nilai default/awal:
 | Jendela waktu | `PLATE_DEBOUNCE_SECS=30`, `UNCONFIRMED_COOLDOWN_SECS=60`, `TRIM_INTERVAL_SECS=300`, `BACKUP_INTERVAL_SECS=86400`, `BACKUP_KEEP=7`, `WATCHDOG_TICK_SECS=5` |
 | Auth | `LOGIN_MAX_ATTEMPTS=5`, `LOGIN_WINDOW_SECS=300`, `JWT_TTL_DAYS=7`, `INITIAL_ADMIN_PASSWORD` (opsional, hanya saat DB kosong) |
 | CORS | `CORS_ALLOWED_ORIGINS` (opsional, pisah koma; default tolak lintas-origin) |
-| Evidence | `SNAPSHOT_CROP_PADDING=6`, `SNAPSHOT_CROP_UPSCALE=3`, `SNAPSHOT_CROP_QUALITY=85` |
+| Evidence | `SNAPSHOT_CROP_PADDING=6`, `SNAPSHOT_CROP_UPSCALE=3`, `SNAPSHOT_CROP_QUALITY=85`, `ESRGAN_OUTPUT_QUALITY=95` |
 
 ⚠️ `PLATE_REQUIRE_DIGITS=false` atau `PLATE_MAX_REPAIRS > 1` membuat teks OSD/acak lebih mudah lolos
 sebagai plat — hanya untuk eksperimen.
@@ -278,6 +281,7 @@ RTSP per kamera → GStreamer (videorate = fps kamera)
     └─ frame → antrean bersama → YOLO 640 → crop ROI → enhance (grayscale,
                invert bila plat gelap, percentile stretch) → PP-OCR
                → normalisasi plat RI → voting → simpan (DB + snapshot + crop)
+               → crop CONFIRMED → Real-ESRGAN x4 (asinkron, visual saja)
     → cek allow list → (opsional) HTTP action / gerbang
 ```
 

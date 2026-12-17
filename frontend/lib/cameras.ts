@@ -21,6 +21,10 @@ export interface Camera {
   last_frame_age_secs?: number | null;
   /** Tampilkan zoom area ROI kamera ini di layar kios. */
   display_zoom?: boolean;
+  /** Gabungkan kandidat OCR menjadi satu transaksi final per kendaraan. */
+  batch_enabled: boolean;
+  /** Jeda tanpa kandidat sebelum batch ditutup (detik). */
+  batch_idle_secs: number;
 }
 
 export interface CameraPayload {
@@ -33,6 +37,8 @@ export interface CameraPayload {
   exclude_polygons?: string | null;
   lpr_engine?: string | null;
   display_zoom?: boolean;
+  batch_enabled?: boolean;
+  batch_idle_secs?: number;
 }
 
 export const camerasApi = {
