@@ -26,4 +26,5 @@ pub struct AppState {
     pub login_attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
     pub jwt: JWT,
     pub encryption_key: Vec<u8>,
+    pub snapshot_dir: String,
 }

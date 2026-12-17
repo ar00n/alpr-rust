@@ -69,6 +69,12 @@ pub async fn trigger_by_kind(
 
     for rec in records {
         let (name, method, url, auth_type, auth_data_raw, headers_raw, body_template, delay_seconds) = rec;
+        if let Some(delay) = delay_seconds {
+            if let Err(err) = crate::validation::validate_delay(delay) {
+                tracing::error!("Skipping action '{}' due to invalid delay: {}", name, err);
+                continue;
+            }
+        }
         let headers_val = headers_raw.and_then(|h| serde_json::from_str(&h).ok());
 
         let decrypted_auth = match auth_data_raw.as_deref().filter(|s| !s.is_empty()) {
@@ -144,10 +150,10 @@ pub async fn trigger_by_kind(
         match result {
             Ok((status, response_body)) => {
                 tracing::debug!(
-                    "Action '{}' succeeded with status {}: {}",
+                    "Action '{}' succeeded with status {} ({} response bytes)",
                     action.name,
                     status,
-                    response_body
+                    response_body.len()
                 );
             }
             Err(err) => {

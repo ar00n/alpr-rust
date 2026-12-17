@@ -32,6 +32,11 @@ pub async fn add_custom_action(
     Json(payload): Json<CreateCustomAction>,
 ) -> Result<Json<CustomActionResponse>, AppError> {
     let url = Url::parse(&payload.url).map_err(|_| AppError::bad_request("Invalid URL format"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::bad_request(
+            "Only HTTP and HTTPS action URLs are supported",
+        ));
+    }
 
     if !crate::actions::allow_private_webhooks() {
         if let Some(host_str) = url.host_str() {
@@ -71,7 +76,8 @@ pub async fn add_custom_action(
 
     let headers_str = payload.headers.as_ref().map(|v| v.to_string());
 
-    let delay = payload.delay_seconds.unwrap_or(0);
+    let delay = crate::validation::validate_delay(payload.delay_seconds.unwrap_or(0))
+        .map_err(AppError::bad_request)?;
 
     let action_id: i64 = sqlx::query_scalar(
         r#"
@@ -128,10 +134,10 @@ pub async fn test_custom_action(
     Json(payload): Json<CreateCustomAction>,
 ) -> Result<Json<TestActionResponse>, AppError> {
     // Support sleeping on tests too so users know it works
-    if let Some(delay) = payload.delay_seconds {
-        if delay > 0 {
-            tokio::time::sleep(std::time::Duration::from_secs(delay as u64)).await;
-        }
+    let delay = crate::validation::validate_delay(payload.delay_seconds.unwrap_or(0))
+        .map_err(AppError::bad_request)?;
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_secs(delay as u64)).await;
     }
 
     let (status, body) = execute_action(
@@ -331,6 +337,11 @@ pub async fn update_custom_action(
     Json(payload): Json<CreateCustomAction>,
 ) -> Result<Json<CustomActionResponse>, AppError> {
     let url = Url::parse(&payload.url).map_err(|_| AppError::bad_request("Invalid URL format"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::bad_request(
+            "Only HTTP and HTTPS action URLs are supported",
+        ));
+    }
 
     if !crate::actions::allow_private_webhooks() {
         if let Some(host_str) = url.host_str() {
@@ -364,7 +375,8 @@ pub async fn update_custom_action(
     };
 
     let headers_str = payload.headers.as_ref().map(|v| v.to_string());
-    let delay = payload.delay_seconds.unwrap_or(0);
+    let delay = crate::validation::validate_delay(payload.delay_seconds.unwrap_or(0))
+        .map_err(AppError::bad_request)?;
 
     let updated = sqlx::query_as::<_, (
         i64, String, String, String, String, Option<String>, bool,

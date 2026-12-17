@@ -212,7 +212,9 @@ docker compose up -d
 | Swagger | `http://localhost:3000/swagger-ui` — perlu mengekspos port `3000` di compose (`ports: - "3000:3000"`); nginx hanya mem-proxy `/api/*` |
 | Health | `http://localhost:8080/api/health` |
 
-Instalasi pertama: login `admin` / `admin` → **wajib ganti password** sebelum bisa
+Instalasi pertama: password admin awal dibuat acak dan dicetak sekali di log backend
+(`docker compose logs backend | grep "password acak"`), atau set `INITIAL_ADMIN_PASSWORD`
+sebelum start pertama. Login `admin` + password itu → **wajib ganti password** sebelum bisa
 mengubah setting → tambahkan kamera (Settings → Kamera) → buat display key bila perlu.
 
 ### Environment penting
@@ -252,13 +254,16 @@ Env di bawah tetap didukung sebagai nilai default/awal:
 | Crop & sharpen OCR | `PLATE_CROP_PADDING=3`, `PLATE_CROP_UPSCALE=3`, `PLATE_SHARPEN_SIGMA=2.0`, `PLATE_SHARPEN_THRESHOLD=20` |
 | Detektor | `PLATE_DETECTOR_INPUT=640`, `PLATE_DETECTOR_PAD=114`, `PLATE_NMS_IOU=0.45` |
 | Jendela waktu | `PLATE_DEBOUNCE_SECS=30`, `UNCONFIRMED_COOLDOWN_SECS=60`, `TRIM_INTERVAL_SECS=300`, `BACKUP_INTERVAL_SECS=86400`, `BACKUP_KEEP=7`, `WATCHDOG_TICK_SECS=5` |
-| Auth | `LOGIN_MAX_ATTEMPTS=5`, `LOGIN_WINDOW_SECS=300`, `JWT_TTL_DAYS=7` |
+| Auth | `LOGIN_MAX_ATTEMPTS=5`, `LOGIN_WINDOW_SECS=300`, `JWT_TTL_DAYS=7`, `INITIAL_ADMIN_PASSWORD` (opsional, hanya saat DB kosong) |
+| CORS | `CORS_ALLOWED_ORIGINS` (opsional, pisah koma; default tolak lintas-origin) |
 | Evidence | `SNAPSHOT_CROP_PADDING=6`, `SNAPSHOT_CROP_UPSCALE=3`, `SNAPSHOT_CROP_QUALITY=85` |
 
 ⚠️ `PLATE_REQUIRE_DIGITS=false` atau `PLATE_MAX_REPAIRS > 1` membuat teks OSD/acak lebih mudah lolos
 sebagai plat — hanya untuk eksperimen.
 | `WEBHOOK_TIMEOUT_SECS` / `WEBHOOK_RETRY_MAX` | `10` / `2` | Timeout & retry HTTP action |
 | `WEBHOOK_ALLOW_PRIVATE` | `false` | `true` = izinkan webhook ke alamat lokal/privat (Docker 172.x, 192.168.x, localhost). Perlu untuk gateway WhatsApp di Docker/LAN |
+| `INITIAL_ADMIN_PASSWORD` | (acak) | Password admin awal saat DB kosong; kosong = dibuat acak & dicetak sekali di log |
+| `CORS_ALLOWED_ORIGINS` | (kosong) | Daftar origin lintas-domain yang diizinkan, pisah koma; kosong = tolak lintas-origin |
 
 > ⚠️ Simpan `data/keys/encryption_key.txt` bersama backup DB. Tanpa kunci itu,
 > kredensial kamera tidak bisa didekripsi dan harus diisi ulang.
@@ -322,7 +327,7 @@ dilindungi dari pembersihan berbasis batas ukuran.
 
 | Area | Perilaku |
 |---|---|
-| Akun awal | `admin`/`admin` hanya dibuat saat DB kosong; selama password masih default semua request non-GET diblokir. **Ganti segera.** |
+| Akun awal | DB kosong → password acak (dicetak di log sekali) atau `INITIAL_ADMIN_PASSWORD`; `admin`/`admin` lama tetap dipaksa ganti (semua non-GET diblokir). **Ganti segera.** |
 | Login | bcrypt (cost default), JWT EdDSA berlaku 1 minggu, rate limit 5 percobaan / 5 menit per username |
 | Display key | read-only, hanya `GET /api/cameras`, `/api/history`, `/api/snapshot`, `/api/stream`, `/api/health`, `/api/display-config`; bisa di-rotate/cabut dari Settings |
 | Kredensial RTSP | dienkripsi AES-256-GCM di DB, diredaksi di log & respons API; `encryption_key.txt` wajib ikut backup |

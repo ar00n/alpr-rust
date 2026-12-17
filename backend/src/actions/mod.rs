@@ -6,6 +6,32 @@ use std::net::ToSocketAddrs;
 
 use crate::error::AppError;
 
+const MAX_ACTION_RESPONSE_BYTES: usize = 1024 * 1024;
+
+async fn read_response_body(response: reqwest::Response) -> Result<String, AppError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ACTION_RESPONSE_BYTES as u64)
+    {
+        return Err(AppError::bad_request("Action response is too large"));
+    }
+
+    let mut response = response;
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::bad_request(format!("Failed to read action response: {e}")))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_ACTION_RESPONSE_BYTES {
+            return Err(AppError::bad_request("Action response is too large"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
 /// `WEBHOOK_ALLOW_PRIVATE=true` -> izinkan URL ke alamat lokal/privat
 /// (mis. gateway WhatsApp di Docker/LAN). Default false (SSRF protection aktif).
 pub fn allow_private_webhooks() -> bool {
@@ -180,6 +206,11 @@ pub async fn execute_action(
     allow_retry: bool,
 ) -> Result<(u16, String), AppError> {
     let url = Url::parse(action_url).map_err(|_| AppError::bad_request("Failed to parse url"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::bad_request(
+            "Only HTTP and HTTPS action URLs are supported",
+        ));
+    }
 
     validate_url(&url)?;
 
@@ -201,8 +232,9 @@ pub async fn execute_action(
 
     let client = Client::builder()
         .timeout(Duration::from_secs(timeout_secs.max(1)))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| Client::new());
+        .map_err(|e| AppError::internal(format!("Failed to configure action client: {e}")))?;
     let mut request = client.request(method, url);
 
     if let Some(headers_obj) = headers_val.and_then(|v| v.as_object()) {
@@ -273,14 +305,14 @@ pub async fn execute_action(
                 .await
                 .map_err(|e| AppError::bad_request(format!("Action failed to execute: {}", e)))?;
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = read_response_body(response).await?;
             return Ok((status, body));
         };
 
         match req.send().await {
             Ok(response) => {
                 let status = response.status().as_u16();
-                let body = response.text().await.unwrap_or_default();
+                let body = read_response_body(response).await?;
 
                 // Retry hanya untuk error server / rate limit.
                 let retryable = status >= 500 || status == 429;

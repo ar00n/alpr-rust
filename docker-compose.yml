@@ -40,6 +40,8 @@ services:
       # service pelatihan OCR di host (GPU) + token opsional
       - OCR_TRAINER_URL=${OCR_TRAINER_URL:-http://host.docker.internal:8890}
       - OCR_TRAINER_TOKEN=${OCR_TRAINER_TOKEN:-}
+      - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       # watchdog RTSP & backoff reconnect
       - RTSP_STALE_WARNING_SECS=${RTSP_STALE_WARNING_SECS:-15}
       - RTSP_STALE_RESTART_SECS=${RTSP_STALE_RESTART_SECS:-30}

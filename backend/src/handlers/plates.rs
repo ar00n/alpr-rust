@@ -59,11 +59,14 @@ pub async fn get_history_handler(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
     Query(params): Query<PaginationParams>,
-) -> Json<PaginatedHistoryResponse> {
+) -> Result<Json<PaginatedHistoryResponse>, AppError> {
     let page = params.page.unwrap_or(1).max(1);
     let per_page = params.per_page.unwrap_or(50).clamp(1, 100);
 
-    let offset = ((page - 1) * per_page) as i64;
+    let offset = (page - 1)
+        .checked_mul(per_page)
+        .and_then(|value| i64::try_from(value).ok())
+        .ok_or_else(|| AppError::bad_request("Pagination range is too large"))?;
     let limit = per_page as i64;
 
     let search_pattern = params.plate.as_ref().map(|p| format!("%{p}%"));
@@ -106,7 +109,7 @@ pub async fn get_history_handler(
     .bind(max_conf)
     .fetch_one(&state.db)
     .await
-    .unwrap_or(0);
+    .map_err(|e| AppError::internal(format!("Failed to load history count: {e}")))?;
 
     let reads = sqlx::query_as::<_, PlateRead>(
         r#"
@@ -160,17 +163,17 @@ pub async fn get_history_handler(
     .bind(max_conf)
     .fetch_all(&state.db)
     .await
-    .unwrap_or_default();
+    .map_err(|e| AppError::internal(format!("Failed to load history: {e}")))?;
 
-    let total_pages = (total as f64 / per_page as f64).ceil() as u64;
+    let total_pages = (total.max(0) as u64 + per_page - 1) / per_page;
 
-    Json(PaginatedHistoryResponse {
+    Ok(Json(PaginatedHistoryResponse {
         items: reads,
         page,
         per_page,
         total,
         total_pages,
-    })
+    }))
 }
 
 #[utoipa::path(
@@ -456,7 +459,7 @@ pub async fn export_dataset_zip(
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
 
-    let snapshot_dir = std::env::var("SNAPSHOT_DIR").unwrap_or_else(|_| "snapshots".to_string());
+    let snapshot_dir = state.snapshot_dir.clone();
     let mut zip = crate::zip_util::ZipStore::new();
     let mut csv = String::from("file,label,plate_ocr,plate_raw,ocr_model,verification\n");
     let mut exported = 0usize;

@@ -1,5 +1,12 @@
+use base64::Engine;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::str::FromStr;
+
+fn generate_initial_password() -> String {
+    let mut bytes = [0u8; 24];
+    rand::fill(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
 
 pub async fn init_db() -> Result<sqlx::SqlitePool, Box<dyn std::error::Error>> {
     let db_url =
@@ -15,7 +22,12 @@ pub async fn init_db() -> Result<sqlx::SqlitePool, Box<dyn std::error::Error>> {
         .await?;
 
     if admin_count.0 == 0 {
-        let hash = bcrypt::hash("admin", bcrypt::DEFAULT_COST)?;
+        let configured_password = std::env::var("INITIAL_ADMIN_PASSWORD")
+            .ok()
+            .filter(|password| !password.is_empty());
+        let generated_password = configured_password.is_none();
+        let initial_password = configured_password.unwrap_or_else(generate_initial_password);
+        let hash = bcrypt::hash(&initial_password, bcrypt::DEFAULT_COST)?;
         sqlx::query(
             "INSERT INTO users (username, password_hash, is_admin, must_change_password)              VALUES (?, ?, ?, 1)",
         )
@@ -24,7 +36,16 @@ pub async fn init_db() -> Result<sqlx::SqlitePool, Box<dyn std::error::Error>> {
             .bind(true)
             .execute(&db)
             .await?;
-        tracing::info!("✅ Created default admin user (username: admin, password: admin)");
+        if generated_password {
+            tracing::warn!(
+                "✅ Admin awal dibuat (username: admin, password acak: {}). Catat dari log ini lalu ganti saat login pertama.",
+                initial_password
+            );
+        } else {
+            tracing::info!(
+                "✅ Admin awal dibuat memakai INITIAL_ADMIN_PASSWORD (wajib ganti saat login pertama)"
+            );
+        }
     }
 
     // Deployment lama: tandai akun yang password-nya masih "admin".

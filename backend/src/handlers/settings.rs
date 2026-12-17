@@ -163,19 +163,22 @@ pub async fn update_min_confidence(
     Extension(_user): Extension<User>,
     Json(payload): Json<UpdateMinConfidencePayload>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let min_confidence =
+        crate::validation::validate_confidence(payload.min_confidence).map_err(AppError::bad_request)?;
+
     update_db_setting(
         &state.db,
         "min_confidence",
-        Some(payload.min_confidence.to_string()),
+        Some(min_confidence.to_string()),
     )
     .await?;
 
     state.pipeline_config_tx.send_modify(|config| {
-        config.min_confidence = payload.min_confidence;
+        config.min_confidence = min_confidence;
     });
 
     Ok(Json(
-        serde_json::json!({"status": "success", "min_confidence": payload.min_confidence}),
+        serde_json::json!({"status": "success", "min_confidence": min_confidence}),
     ))
 }
 

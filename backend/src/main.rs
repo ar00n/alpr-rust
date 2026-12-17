@@ -16,6 +16,7 @@ mod router;
 mod rtsp;
 mod shutdown;
 mod state;
+mod validation;
 
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -136,6 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .fetch_optional(&db)
             .await?
             .and_then(|v| v.parse::<f32>().ok())
+            .and_then(|v| validation::validate_confidence(v).ok())
             .unwrap_or(0.6);
 
     let (pipeline_config_tx, pipeline_config_rx) =
@@ -320,6 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         login_attempts: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         jwt: setup_jwt(),
         encryption_key,
+        snapshot_dir: snapshot_dir.clone(),
     };
 
     let app = router::build_router(state);

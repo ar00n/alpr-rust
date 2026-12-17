@@ -32,16 +32,13 @@ use crate::{
     tag = "History"
 )]
 pub async fn get_snapshot(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Extension(_user): Extension<User>,
     Path(id): Path<String>,
 ) -> Result<Response, AppError> {
-    let safe_filename = std::path::Path::new(&id)
-        .file_name()
-        .ok_or(AppError::bad_request("Missing filename"))?;
-
-    let snapshot_dir = std::env::var("SNAPSHOT_DIR").unwrap_or_else(|_| "snapshots".to_string());
-    let filepath = PathBuf::from(snapshot_dir).join(safe_filename);
+    let safe_filename = crate::validation::validate_snapshot_filename(&id)
+        .map_err(AppError::bad_request)?;
+    let filepath = PathBuf::from(&state.snapshot_dir).join(safe_filename);
 
     if !filepath.exists() {
         return Err(AppError::not_found("File not found"));
@@ -56,7 +53,7 @@ pub async fn get_snapshot(
     Ok((
         [
             (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::CACHE_CONTROL, "private, no-store"),
         ],
         image_bytes,
     )

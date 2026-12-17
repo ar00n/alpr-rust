@@ -139,17 +139,19 @@ pub async fn start_rtsp_ingest(
 
         let current_fps = Arc::new(AtomicU32::new(fps));
 
+        let safe_url = rtsp_url.replace('\\', "\\\\").replace('"', "\\\"");
         let pipeline_str = format!(
-            "rtspsrc location={} latency=100 protocols=tcp ! decodebin ! videorate name=rate_limiter drop-only=true ! tee name=t \
+            "rtspsrc location=\"{}\" latency=100 protocols=tcp ! decodebin ! videorate name=rate_limiter drop-only=true ! tee name=t \
              t. ! queue ! videoconvert ! video/x-raw,format=RGB ! appsink name=rust_sink drop=true max-buffers=1 \
              t. ! queue ! videoconvert ! jpegenc quality=20 ! appsink name=browser_sink drop=true max-buffers=1",
-            rtsp_url
+            safe_url
         );
 
         let pipeline = match gstreamer::parse::launch(&pipeline_str) {
             Ok(p) => p.downcast::<gstreamer::Pipeline>().unwrap(),
             Err(e) => {
-                tracing::error!("[CAM {}] Failed to launch pipeline: {}. Retrying in 1s...", camera_id, e);
+                let detail = e.to_string().replace(&rtsp_url, &redact_url(&rtsp_url));
+                tracing::error!("[CAM {}] Failed to launch pipeline: {}. Retrying in 1s...", camera_id, detail);
                 let _ = jpeg_tx.send(None);
                 crate::metrics::on_error(camera_id, "gagal membuat pipeline");
                 let delay = reconnect_delay(attempt);
