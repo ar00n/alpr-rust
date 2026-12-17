@@ -117,6 +117,8 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::ocr_train_start))
         .routes(routes!(handlers::ocr_train_stop))
         .routes(routes!(handlers::ocr_train_export))
+        .routes(routes!(handlers::ocr_train_install))
+        .routes(routes!(handlers::ocr_train_uninstall))
         .route_layer(middleware::from_fn(auth::admin_middleware))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

@@ -45,10 +45,11 @@ pub fn start_lpr_system(
         // Semua model bisa diganti tanpa build ulang lewat env.
         let detector_path = std::env::var("PLATE_DETECTOR_MODEL")
             .unwrap_or_else(|_| "models/number-plate-yolo26n.onnx".to_string());
-        let ocr_model = std::env::var("PLATE_OCR_MODEL")
-            .unwrap_or_else(|_| "models/PP-OCRv6_small_rec_onnx.onnx".to_string());
-        let ocr_dict = std::env::var("PLATE_OCR_DICT")
-            .unwrap_or_else(|_| "models/ppocrv6_dict.txt".to_string());
+        // config::get = override DB (tune.*, mis. hasil "Pasang model" di UI) -> env -> default
+        let ocr_model = crate::config::get("PLATE_OCR_MODEL")
+            .unwrap_or_else(|| "models/PP-OCRv6_small_rec_onnx.onnx".to_string());
+        let ocr_dict = crate::config::get("PLATE_OCR_DICT")
+            .unwrap_or_else(|| "models/ppocrv6_dict.txt".to_string());
         tracing::info!(
             "[LPR] detektor: {} | OCR: {} | dict: {}",
             detector_path,

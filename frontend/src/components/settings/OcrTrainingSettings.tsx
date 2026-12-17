@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { GraduationCap, Loader2, Play, Square, PackageCheck, AlertTriangle } from 'lucide-react';
+import { GraduationCap, Loader2, Play, Square, PackageCheck, AlertTriangle, Upload, RotateCcw } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -22,6 +22,8 @@ interface TrainStatus {
   error?: string | null;
   log_tail?: string[];
   model_ready?: boolean;
+  installed?: boolean;
+  installed_model?: string | null;
   onnx_path?: string | null;
   export_log?: string;
   trainer_url?: string;
@@ -49,6 +51,7 @@ export default function OcrTrainingSettings() {
     queryKey: QUERY_KEY,
     queryFn: () => AXIOS_INSTANCE.get<TrainStatus>('/api/ocr-train/status').then((r) => r.data),
     refetchInterval: 2000,
+    meta: { suppressToast: true },
   });
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY });
@@ -65,6 +68,17 @@ export default function OcrTrainingSettings() {
     mutationFn: () => AXIOS_INSTANCE.post('/api/ocr-train/export'),
     onSettled: invalidate,
   });
+  const install = useMutation({
+    mutationFn: () =>
+      AXIOS_INSTANCE.post<{ message?: string }>('/api/ocr-train/install').then((r) => r.data),
+    // backend restart otomatis (~5-10 dtk) setelah model dipasang
+    onSuccess: () => setTimeout(invalidate, 9000),
+  });
+  const uninstall = useMutation({
+    mutationFn: () =>
+      AXIOS_INSTANCE.post<{ message?: string }>('/api/ocr-train/uninstall').then((r) => r.data),
+    onSuccess: () => setTimeout(invalidate, 9000),
+  });
 
   const state = data?.state ?? 'idle';
   const running = state === 'running';
@@ -75,7 +89,7 @@ export default function OcrTrainingSettings() {
     data?.epoch_total && data.epoch_total > 0
       ? Math.min(100, Math.round(((data.epoch ?? 0) / data.epoch_total) * 100))
       : 0;
-  const actionError = start.error || stop.error || exportOnnx.error;
+  const actionError = start.error || stop.error || exportOnnx.error || install.error || uninstall.error;
 
   return (
     <Card>
@@ -92,7 +106,8 @@ export default function OcrTrainingSettings() {
         <CardDescription>
           Latih ulang pembaca karakter (PaddleOCR) memakai GPU host dari dataset campuran
           (sintetis 2 font + crop asli terverifikasi). Training berjalan di service host
-          terpisah; halaman ini memantau progres real-time dan bisa mulai/hentikan/ekspor.
+          terpisah; halaman ini memantau progres real-time, bisa mulai/hentikan, ekspor ONNX,
+          dan <b>memasang model hasil latihan ke backend dengan satu tombol</b>.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -185,16 +200,74 @@ export default function OcrTrainingSettings() {
               </div>
             )}
 
+            {data.installed && (
+              <div className="space-y-2 rounded-md border border-sky-500/40 bg-sky-500/10 p-3 text-xs text-sky-700 dark:text-sky-300">
+                <p className="font-medium">
+                  Model kustom sedang aktif: <code>{data.installed_model}</code>
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5"
+                    disabled={uninstall.isPending}
+                    onClick={() => {
+                      if (window.confirm('Kembalikan ke model OCR default (bawaan)? Backend akan restart.')) {
+                        uninstall.mutate();
+                      }
+                    }}
+                  >
+                    {uninstall.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-4 w-4" />
+                    )}
+                    Kembalikan ke model default
+                  </Button>
+                  <span className="text-sky-700/80 dark:text-sky-300/80">
+                    Model ini dipakai semua kamera ber-engine Rust setelah restart.
+                  </span>
+                </div>
+              </div>
+            )}
+
             {state === 'done' && data.model_ready && (
-              <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+              <div className="space-y-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
                 <p className="font-medium">
                   Model ONNX siap: <code>{data.onnx_path}</code>
                 </p>
-                <p className="mt-1 text-emerald-700/80 dark:text-emerald-300/80">
-                  Langkah pasang: salin ke <code>backend/models/</code> + <code>charset_nospace.txt</code>,
-                  lalu set env <code>PLATE_OCR_MODEL</code> / <code>PLATE_OCR_DICT</code> dan restart
-                  backend (rollback: kembalikan env ke model lama).
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    className="gap-1.5"
+                    disabled={install.isPending || data.installed}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Pasang model ini ke backend? File ONNX + dict disalin otomatis ke data/models, setelan disimpan, lalu backend restart (~5-10 dtk).',
+                        )
+                      ) {
+                        install.mutate();
+                      }
+                    }}
+                  >
+                    {install.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Upload className="h-4 w-4" />
+                    )}
+                    {data.installed ? 'Sudah terpasang' : 'Pasang model ini'}
+                  </Button>
+                  <span className="text-emerald-700/80 dark:text-emerald-300/80">
+                    Sekali klik: salin ke <code>/app/data/models</code>, simpan setelan
+                    <code> PLATE_OCR_MODEL/DICT</code>, restart otomatis — tidak perlu perintah Docker.
+                  </span>
+                </div>
+                {install.data?.message && (
+                  <p className="text-emerald-700/90 dark:text-emerald-300/90">
+                    {install.data.message}
+                  </p>
+                )}
               </div>
             )}
 
