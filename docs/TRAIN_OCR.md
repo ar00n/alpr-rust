@@ -201,3 +201,12 @@ Model OCR tersedia**: daftar model (rec_plat, legacy PP-OCRv6, unggahan) dengan 
 **Unduh ONNX / Unduh dict** dan **Pakai model ini** (rollback = pilih legacy; backend restart
 otomatis). Endpoint: `GET /api/ocr-train/models`, `GET /api/ocr-train/models/{id}/{onnx|dict}`,
 `POST /api/ocr-train/models/select`.
+
+### Paket trainer (.zip) siap pakai
+
+Dibundel di image (`/app/assets/trainer_pack.zip`) dan bisa diunduh dari **Settings →
+Pelatihan Model OCR → "Unduh trainer_pack.zip"** (atau `GET /api/ocr-train/trainer-pack`,
+butuh login admin; salinan lokal: `D:\Downloads	rainer_pack.zip`). Isinya: service
+trainer, skrip `scripts/setup.ps1` (venv + Paddle GPU + CUDA/cuDNN via pip + PaddleOCR +
+bobot pra-latih + config), `scripts/start_trainer.ps1`, 2 font plat, template config, dan
+`dataset_ocr.zip`. Bangun ulang dengan `python tools/ocr_train/build_trainer_pack.py`.

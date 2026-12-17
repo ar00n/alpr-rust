@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { GraduationCap, Loader2, Play, Square, PackageCheck, AlertTriangle, Upload, RotateCcw } from 'lucide-react';
+import { GraduationCap, Loader2, Play, Square, PackageCheck, AlertTriangle, Upload, RotateCcw, Download } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -125,6 +125,26 @@ export default function OcrTrainingSettings() {
   });
 
   // Unggah model dari komputer pengguna (untuk cloud / tanpa trainer host)
+  const [packBusy, setPackBusy] = useState(false);
+  const [packError, setPackError] = useState<string | null>(null);
+  const downloadTrainerPack = async () => {
+    setPackBusy(true);
+    setPackError(null);
+    try {
+      const res = await AXIOS_INSTANCE.get('/api/ocr-train/trainer-pack', { responseType: 'blob' });
+      const url = URL.createObjectURL(res.data as Blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'trainer_pack.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setPackError(getErrorMessage(e));
+    } finally {
+      setPackBusy(false);
+    }
+  };
+
   const [onnxFile, setOnnxFile] = useState<File | null>(null);
   const [dictFile, setDictFile] = useState<File | null>(null);
   const upload = useMutation({
@@ -177,6 +197,30 @@ export default function OcrTrainingSettings() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Paket trainer siap pakai (server + setup GPU + dataset contoh) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-xs">
+          <span className="text-muted-foreground">
+            Butuh trainer di PC lain / install ulang? <b className="text-foreground">Paket trainer (.zip)</b>{' '}
+            berisi service trainer, skrip setup (venv + Paddle GPU + CUDA/cuDNN), 2 font plat, dan
+            dataset contoh — tinggal ekstrak &amp; jalankan <code>scripts\setup.ps1</code>.
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-1.5 shrink-0"
+            disabled={packBusy}
+            onClick={downloadTrainerPack}
+          >
+            {packBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            Unduh trainer_pack.zip
+          </Button>
+        </div>
+        {packError && <p className="text-xs text-destructive">{packError}</p>}
+
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Memeriksa service trainer…

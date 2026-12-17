@@ -89,6 +89,8 @@ COPY --from=builder /app/target/release/alpr_backend /usr/local/bin/alpr_backend
 
 # 3. Copy models into the image
 COPY models /app/models
+# Paket trainer (zip) untuk diunduh dari Settings
+COPY assets /app/assets
 
 # 4. Create persistent directories
 RUN mkdir -p /app/data /app/snapshots

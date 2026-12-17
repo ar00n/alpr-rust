@@ -122,6 +122,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::ocr_train_models))
         .routes(routes!(handlers::ocr_train_model_download))
         .routes(routes!(handlers::ocr_train_model_select))
+        .routes(routes!(handlers::ocr_train_pack))
         .routes(routes!(handlers::ocr_train_uninstall))
         .layer(DefaultBodyLimit::max(26 * 1024 * 1024))
         .route_layer(middleware::from_fn(auth::admin_middleware))

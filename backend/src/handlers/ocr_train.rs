@@ -533,3 +533,32 @@ pub async fn ocr_train_model_select(
         "restarting": true
     })))
 }
+
+#[utoipa::path(
+    get,
+    path = "/api/ocr-train/trainer-pack",
+    responses(
+        (status = 200, description = "Unduh paket trainer OCR (.zip) siap pakai di host GPU"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Paket tidak tersedia di image", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "OCR Training"
+)]
+/// Paket trainer.zip (server trainer, skrip setup, font, dataset contoh) untuk dijalankan di PC ber-GPU.
+pub async fn ocr_train_pack(
+    State(_state): State<AppState>,
+    Extension(_user): Extension<User>,
+) -> Result<Response, AppError> {
+    let path = "/app/assets/trainer_pack.zip";
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| AppError::not_found("Paket trainer tidak ada di image (/app/assets/trainer_pack.zip)"))?;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, "application/zip".parse().unwrap());
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        "attachment; filename=\"trainer_pack.zip\"".parse().unwrap(),
+    );
+    Ok((headers, bytes).into_response())
+}
