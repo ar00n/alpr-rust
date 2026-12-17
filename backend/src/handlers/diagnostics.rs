@@ -160,6 +160,74 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
 
     let disk_root = std::env::var("DATA_DIR_PATH").unwrap_or_else(|_| "/app".to_string());
 
+    // Ringkasan akurasi: 14 hari terakhir (per tanggal/engine/kamera) dan per model OCR (30 hari).
+    let daily: Vec<(String, String, Option<i64>, i64, i64, i64, i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT date(timestamp) AS d,
+               COALESCE(engine, '?') AS eng,
+               camera_id,
+               COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS verified,
+               COALESCE(SUM(CASE WHEN is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%' THEN 1 ELSE 0 END), 0) AS corrected,
+               COALESCE(SUM(CASE WHEN corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain,
+               COALESCE(SUM(CASE WHEN is_correct IS NULL THEN 1 ELSE 0 END), 0) AS unverified
+        FROM plate_reads
+        WHERE timestamp >= datetime('now', '-14 day')
+        GROUP BY d, eng, camera_id
+        ORDER BY d DESC, eng, camera_id
+        LIMIT 300
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let by_model: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT COALESCE(ocr_model, engine, '?') AS m,
+               COUNT(*) AS labeled,
+               COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0) AS verified,
+               COALESCE(SUM(CASE WHEN is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%' THEN 1 ELSE 0 END), 0) AS corrected,
+               COALESCE(SUM(CASE WHEN corrected_plate LIKE '%?%' THEN 1 ELSE 0 END), 0) AS uncertain
+        FROM plate_reads
+        WHERE is_correct IS NOT NULL AND timestamp >= datetime('now', '-30 day')
+        GROUP BY m
+        ORDER BY labeled DESC
+        LIMIT 20
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let accuracy_daily: Vec<serde_json::Value> = daily
+        .into_iter()
+        .map(|(date, engine, camera_id, total, verified, corrected, uncertain, unverified)| {
+            serde_json::json!({
+                "date": date,
+                "engine": engine,
+                "camera_id": camera_id,
+                "total": total,
+                "verified": verified,
+                "corrected": corrected,
+                "uncertain": uncertain,
+                "unverified": unverified,
+            })
+        })
+        .collect();
+    let accuracy_models: Vec<serde_json::Value> = by_model
+        .into_iter()
+        .map(|(model, labeled, verified, corrected, uncertain)| {
+            serde_json::json!({
+                "model": model,
+                "labeled": labeled,
+                "verified": verified,
+                "corrected": corrected,
+                "uncertain": uncertain,
+            })
+        })
+        .collect();
+
     Json(serde_json::json!({
         "status": if cameras.iter().any(|c| c.status == "offline") { "degraded" } else { "ok" },
         "uptime_secs": crate::metrics::uptime_secs(),
@@ -187,5 +255,7 @@ pub async fn diagnostics(State(state): State<AppState>) -> Json<serde_json::Valu
         "funnel": crate::metrics::funnel_json(),
         "rejections": crate::metrics::rejections_json(),
         "per_camera": crate::metrics::per_camera_json(),
+        "accuracy_daily": accuracy_daily,
+        "accuracy_models": accuracy_models,
     }))
 }

@@ -12,11 +12,11 @@ pub async fn log_read(
         INSERT INTO plate_reads
             (plate, confidence, snapshot_image, camera_id, plate_raw, plate_crop, raw_scores, was_allowed,
              captured_at, processed_at, created_at, processing_latency_ms, queue_latency_ms,
-             engine, bbox, detection_status)
+             engine, ocr_model, bbox, detection_status)
         WITH input(plate, confidence, snapshot_image, camera_id, plate_raw, plate_crop, raw_scores,
                    captured_at, processed_at, created_at, processing_latency_ms, queue_latency_ms,
-                   engine, bbox, detection_status) AS (
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   engine, ocr_model, bbox, detection_status) AS (
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         )
         SELECT 
             plate, 
@@ -39,13 +39,14 @@ pub async fn log_read(
             processing_latency_ms,
             queue_latency_ms,
             engine,
+            ocr_model,
             bbox,
             detection_status
         FROM input
         RETURNING id, plate, confidence, snapshot_image, timestamp, was_allowed, camera_id,
                   plate_raw, plate_crop, is_correct, corrected_plate, verified_at, raw_scores,
                   detection_status, captured_at, processed_at, created_at,
-                  processing_latency_ms, queue_latency_ms, engine, bbox, source_timestamp;
+                  processing_latency_ms, queue_latency_ms, engine, ocr_model, bbox, source_timestamp;
         "#,
     )
     .bind(&event.plate)
@@ -61,6 +62,7 @@ pub async fn log_read(
     .bind(event.processing_latency_ms as i64)
     .bind(event.queue_latency_ms as i64)
     .bind(&event.engine)
+    .bind(&event.ocr_model)
     .bind(format!(
         "{},{},{},{}",
         event.bbox.0, event.bbox.1, event.bbox.2, event.bbox.3

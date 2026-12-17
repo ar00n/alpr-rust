@@ -37,6 +37,8 @@ pub struct PlateRead {
     pub processing_latency_ms: Option<i64>,
     pub queue_latency_ms: Option<i64>,
     pub engine: Option<String>,
+    /// Model OCR saat baris dibaca (null untuk data lama).
+    pub ocr_model: Option<String>,
     pub bbox: Option<String>,
     pub source_timestamp: Option<String>,
 }
@@ -423,6 +425,8 @@ pub struct PlateEvent {
     pub processing_latency_ms: u64,
     /// "rust" atau "fastalpr".
     pub engine: String,
+    /// Identitas model OCR (mis. "rust:rec_plat.onnx (7444KB)" / "fastalpr").
+    pub ocr_model: Option<String>,
     /// CONFIRMED (lolos voting) atau UNCONFIRMED (kandidat single-vote, monitoring).
     pub detection_status: String,
 }

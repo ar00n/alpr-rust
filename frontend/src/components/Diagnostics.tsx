@@ -61,6 +61,25 @@ interface Rejection {
   reason: string;
 }
 
+interface AccuracyDaily {
+  date: string;
+  engine: string;
+  camera_id: number | null;
+  total: number;
+  verified: number;
+  corrected: number;
+  uncertain: number;
+  unverified: number;
+}
+
+interface AccuracyModel {
+  model: string;
+  labeled: number;
+  verified: number;
+  corrected: number;
+  uncertain: number;
+}
+
 interface DiagnosticsResponse {
   status: string;
   uptime_secs: number;
@@ -72,6 +91,8 @@ interface DiagnosticsResponse {
   funnel: Record<string, number>;
   rejections: Rejection[];
   per_camera: Record<string, CameraMetrics>;
+  accuracy_daily?: AccuracyDaily[];
+  accuracy_models?: AccuracyModel[];
 }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -197,6 +218,28 @@ export default function Diagnostics() {
     queryFn: () => AXIOS_INSTANCE.get<DiagnosticsResponse>('/api/diagnostics').then((r) => r.data),
     refetchInterval: 3000,
   });
+
+  const accModels = data?.accuracy_models ?? [];
+  const accByDate = (() => {
+    const map = new Map<string, { total: number; verified: number; corrected: number; uncertain: number; unverified: number }>();
+    for (const row of data?.accuracy_daily ?? []) {
+      const cur =
+        map.get(row.date) ??
+        { total: 0, verified: 0, corrected: 0, uncertain: 0, unverified: 0 };
+      cur.total += row.total;
+      cur.verified += row.verified;
+      cur.corrected += row.corrected;
+      cur.uncertain += row.uncertain;
+      cur.unverified += row.unverified;
+      map.set(row.date, cur);
+    }
+    return [...map.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 10);
+  })();
+  const correctionPct = (verified: number, corrected: number) => {
+    const labeled = verified + corrected;
+    if (labeled === 0) return '—';
+    return `${Math.round((corrected / labeled) * 100)}%`;
+  };
 
   const funnel = data?.funnel ?? {};
   const framesProcessed = funnel.frames_processed ?? 0;
@@ -327,6 +370,94 @@ export default function Diagnostics() {
           )}
         </div>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base font-medium">
+            <Activity className="w-4 h-4 text-primary" />
+            Akurasi Pembacaan
+            <span className="text-xs font-normal text-muted-foreground">
+              dari hasil verifikasi manusia (History) — makin kecil % perlu koreksi makin baik
+            </span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div>
+            <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              Per model OCR / engine (30 hari)
+            </p>
+            {accModels.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Belum ada data terverifikasi. Lakukan Benar/Koreksi di History.
+              </p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Model</TableHead>
+                    <TableHead className="text-right">Dinilai</TableHead>
+                    <TableHead className="text-right">Benar</TableHead>
+                    <TableHead className="text-right">Dikoreksi</TableHead>
+                    <TableHead className="text-right">Ragu (?)</TableHead>
+                    <TableHead className="text-right">% perlu koreksi</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {accModels.map((m) => (
+                    <TableRow key={m.model}>
+                      <TableCell className="font-mono text-xs">{m.model}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{m.labeled}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{m.verified}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{m.corrected}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{m.uncertain}</TableCell>
+                      <TableCell className="text-right font-mono text-xs font-semibold">
+                        {correctionPct(m.verified, m.corrected)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+          <div>
+            <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              Per hari (10 hari terakhir)
+            </p>
+            {accByDate.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Belum ada data 14 hari terakhir.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Tanggal</TableHead>
+                    <TableHead className="text-right">Total</TableHead>
+                    <TableHead className="text-right">Benar</TableHead>
+                    <TableHead className="text-right">Dikoreksi</TableHead>
+                    <TableHead className="text-right">Ragu (?)</TableHead>
+                    <TableHead className="text-right">Belum div.</TableHead>
+                    <TableHead className="text-right">% perlu koreksi</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {accByDate.map(([date, v]) => (
+                    <TableRow key={date}>
+                      <TableCell className="font-mono text-xs">{date}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{v.total}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{v.verified}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{v.corrected}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{v.uncertain}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{v.unverified}</TableCell>
+                      <TableCell className="text-right font-mono text-xs font-semibold">
+                        {correctionPct(v.verified, v.corrected)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader

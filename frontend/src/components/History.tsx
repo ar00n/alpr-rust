@@ -238,6 +238,40 @@ export default function History({
   onReload,
 }: HistoryProps) {
   const [searchInput, setSearchInput] = useState(search);
+  const [zipBusy, setZipBusy] = useState(false);
+  const [zipError, setZipError] = useState<string | null>(null);
+
+  const exportZip = async () => {
+    setZipBusy(true);
+    setZipError(null);
+    try {
+      const params = new URLSearchParams();
+      if (cameraFilter) params.set('camera_id', cameraFilter);
+      if (dateFrom) params.set('from', dateFrom);
+      if (dateTo) params.set('to', dateTo);
+      if (search) params.set('plate', search);
+      if (statusFilter) params.set('status', statusFilter);
+      if (maxConfidence !== '' && !Number.isNaN(Number(maxConfidence))) {
+        params.set('max_confidence', String(Number(maxConfidence) / 100));
+      }
+      const token = localStorage.getItem('token');
+      const r = await fetch(`/api/history/dataset-zip?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'plate-dataset.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setZipError(e instanceof Error ? e.message : 'Gagal export ZIP');
+    } finally {
+      setZipBusy(false);
+    }
+  };
   const { data: cameras } = useCameras();
   const cameraName = (cameraId?: number | null) =>
     cameras?.find((c) => c.id === cameraId)?.name ?? '-';
@@ -281,7 +315,18 @@ export default function History({
             }}
           >
             <Download className="h-4 w-4" />
-            Export dataset
+            Export CSV
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-2"
+            disabled={zipBusy}
+            onClick={exportZip}
+            title="ZIP: CSV + semua gambar crop, mengikuti filter yang aktif"
+          >
+            {zipBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Export ZIP (CSV+gambar)
           </Button>
           <select
             value={cameraFilter}
@@ -349,6 +394,7 @@ export default function History({
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {zipError && <p className="text-xs text-destructive">Export ZIP gagal: {zipError}</p>}
         {/* Mobile View: Stacked List */}
         <div className="space-y-3 md:hidden">
           {isError ? (

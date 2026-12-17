@@ -210,3 +210,14 @@ butuh login admin; salinan lokal: `D:\Downloads	rainer_pack.zip`). Isinya: servi
 trainer, skrip `scripts/setup.ps1` (venv + Paddle GPU + CUDA/cuDNN via pip + PaddleOCR +
 bobot pra-latih + config), `scripts/start_trainer.ps1`, 2 font plat, template config, dan
 `dataset_ocr.zip`. Bangun ulang dengan `python tools/ocr_train/build_trainer_pack.py`.
+
+### Export dataset cepat (ZIP) & metrik akurasi
+
+- **History → Export ZIP (CSV+gambar)** mengunduh `plate-dataset.zip` berisi `dataset.csv`
+  + `images/` mengikuti filter aktif (kamera, tanggal, status, Confidence < X, cari plat).
+  Label `?` tidak disertakan; endpoint `GET /api/history/dataset-zip`.
+  Pakai: `python build_colab_dataset.py --out dataset_ocr.zip --synth 3000 --val 300 --export-csv dataset.csv --crops-dir images`.
+- **Diagnostics → Akurasi Pembacaan**: % perlu koreksi per model OCR/engine (30 hari) dan per
+  hari (10 hari terakhir), dari verifikasi History. Kolom `plate_reads.ocr_model` menyimpan
+  identitas model saat baris dibaca (mulai migrasi `20261214320000`).
+- Backup harian (`data/backups`) kini ikut menyalin `models/` (model OCR kustom) dan `branding/` (logo).

@@ -131,6 +131,7 @@ pub async fn get_history_handler(
             processing_latency_ms,
             queue_latency_ms,
             engine,
+            ocr_model,
             bbox,
             source_timestamp
         FROM plate_reads
@@ -269,7 +270,7 @@ pub async fn verify_plate(
         SELECT id, plate, confidence, snapshot_image, timestamp, was_allowed, camera_id,
                plate_raw, plate_crop, is_correct, corrected_plate, verified_at, raw_scores,
                detection_status, captured_at, processed_at, created_at,
-               processing_latency_ms, queue_latency_ms, engine, bbox, source_timestamp
+               processing_latency_ms, queue_latency_ms, engine, ocr_model, bbox, source_timestamp
         FROM plate_reads WHERE id = ?
         "#,
     )
@@ -372,4 +373,152 @@ pub async fn export_dataset(
         csv,
     )
         .into_response())
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DatasetZipParams {
+    pub camera_id: Option<i64>,
+    /// Tanggal awal (YYYY-MM-DD), inklusif.
+    pub from: Option<String>,
+    /// Tanggal akhir (YYYY-MM-DD), inklusif.
+    pub to: Option<String>,
+    /// Cari plat (LIKE).
+    pub plate: Option<String>,
+    /// Filter status: verified | corrected | uncertain (opsional).
+    pub status: Option<String>,
+    /// Hanya yang confidence < nilai ini (0..1 atau persen).
+    pub max_confidence: Option<f32>,
+    pub limit: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/history/dataset-zip",
+    params(DatasetZipParams),
+    responses(
+        (status = 200, description = "ZIP dataset: dataset.csv + images/* (crop plat terverifikasi, tanpa '?')", content_type = "application/zip"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "History"
+)]
+/// Export dataset latih sebagai ZIP (CSV + gambar crop) mengikuti filter History.
+pub async fn export_dataset_zip(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Query(params): Query<DatasetZipParams>,
+) -> Result<Response, AppError> {
+    let limit = params.limit.unwrap_or(2000).clamp(1, 5000) as i64;
+    let search_pattern = params.plate.as_ref().map(|p| format!("%{}%", p.trim()));
+    let from = params.from.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let to = params.to.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let status = params
+        .status
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| matches!(v.as_str(), "verified" | "corrected" | "uncertain"));
+    let max_conf = params
+        .max_confidence
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| if v > 1.0 { v / 100.0 } else { v })
+        .map(|v| v.min(1.0));
+
+    let rows: Vec<(String, Option<String>, Option<String>, Option<bool>, Option<String>, Option<String>)> =
+        sqlx::query_as(
+            r#"
+            SELECT plate, plate_raw, corrected_plate, is_correct, plate_crop, ocr_model
+            FROM plate_reads
+            WHERE plate_crop IS NOT NULL
+              AND is_correct IS NOT NULL
+              AND (?1 IS NULL OR camera_id = ?1)
+              AND (?2 IS NULL OR date(timestamp) >= date(?2))
+              AND (?3 IS NULL OR date(timestamp) <= date(?3))
+              AND (?4 IS NULL OR plate LIKE ?4)
+              AND (?5 IS NULL OR confidence < ?5)
+              AND (?6 IS NULL OR (
+                    (?6 = 'verified' AND is_correct = 1)
+                 OR (?6 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
+                 OR (?6 = 'uncertain' AND corrected_plate LIKE '%?%')
+              ))
+            ORDER BY id DESC
+            LIMIT ?7
+            "#,
+        )
+        .bind(params.camera_id)
+        .bind(from)
+        .bind(to)
+        .bind(&search_pattern)
+        .bind(max_conf)
+        .bind(&status)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let snapshot_dir = std::env::var("SNAPSHOT_DIR").unwrap_or_else(|_| "snapshots".to_string());
+    let mut zip = crate::zip_util::ZipStore::new();
+    let mut csv = String::from("file,label,plate_ocr,plate_raw,ocr_model,verification\n");
+    let mut exported = 0usize;
+    let mut skipped = 0usize;
+
+    for (plate, raw, corrected, is_correct, crop, model) in rows {
+        let Some(crop) = crop else { continue };
+        let Some(is_correct) = is_correct else { continue };
+        let label = if is_correct {
+            plate.clone()
+        } else {
+            match corrected {
+                Some(c) => c,
+                None => continue,
+            }
+        };
+        if label.contains('?') {
+            continue;
+        }
+        let base = std::path::Path::new(&crop)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| crop.clone());
+        let path = std::path::Path::new(&snapshot_dir).join(&base);
+        let Ok(bytes) = std::fs::read(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let raw_s = raw.unwrap_or_default().replace('"', "\"\"");
+        csv.push_str(&format!(
+            "images/{},{},{},{},{},{}\n",
+            base,
+            label,
+            plate,
+            raw_s,
+            model.unwrap_or_default(),
+            if is_correct { "verified" } else { "corrected" }
+        ));
+        zip.add(&format!("images/{base}"), &bytes);
+        exported += 1;
+    }
+    zip.add("dataset.csv", csv.as_bytes());
+    zip.add(
+        "README.txt",
+        b"Dataset OCR plat (crop + label terverifikasi).\n\
+          Isi: dataset.csv (file,label,plate_ocr,plate_raw,ocr_model,verification) + images/.\n\
+          Pakai dengan tools/ocr_train/build_colab_dataset.py:\n\
+          python build_colab_dataset.py --out dataset_ocr.zip --synth 3000 --val 300 \\\n\
+            --export-csv dataset.csv --crops-dir images\n\
+          Label berpola '?' tidak disertakan. File yang hilang di server dilewati.\n",
+    );
+    let bytes = zip.finish();
+    tracing::info!(
+        "[DATASET] export zip: {} gambar ({} dilewati karena file crop hilang)",
+        exported,
+        skipped
+    );
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::CONTENT_TYPE, "application/zip".parse().unwrap());
+    headers.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        "attachment; filename=\"plate-dataset.zip\"".parse().unwrap(),
+    );
+    Ok((headers, bytes).into_response())
 }

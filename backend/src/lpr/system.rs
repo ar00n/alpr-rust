@@ -61,6 +61,16 @@ pub fn start_lpr_system(
         let tile_overlap: f32 =
             crate::config::f32_var("PLATE_TILE_OVERLAP", 0.15).clamp(0.0, 0.4);
 
+        // Identitas model OCR (nama file + ukuran KB) untuk mengukur akurasi per model.
+        let local_model_id = {
+            let name = std::path::Path::new(&ocr_model)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| ocr_model.clone());
+            let kb = std::fs::metadata(&ocr_model).map(|m| m.len() / 1024).unwrap_or(0);
+            format!("rust:{name} ({kb}KB)")
+        };
+
         let fast_client = FastAlprClient::new(fastalpr_url);
         let mut local_engine = LprPipeline::new(&detector_path, &ocr_model, &ocr_dict)
             .expect("Failed to initialize ONNX pipeline");
@@ -153,6 +163,11 @@ pub fn start_lpr_system(
                 .unwrap_or(global_engine);
             let use_fast = effective_engine.trim().eq_ignore_ascii_case("fastalpr");
             let engine_name = if use_fast { "fastalpr" } else { "rust" };
+            let ocr_model_id = if use_fast {
+                "fastalpr:cct-xs-v2".to_string()
+            } else {
+                local_model_id.clone()
+            };
 
             let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> = if use_fast {
                     if tile_grid <= 1 {
@@ -385,6 +400,7 @@ pub fn start_lpr_system(
                                     queue_latency_ms,
                                     processing_latency_ms,
                                     engine: engine_name.to_string(),
+                                    ocr_model: Some(ocr_model_id.clone()),
                                     detection_status: "UNCONFIRMED".to_string(),
                                 };
                                 if event_tx.blocking_send(event).is_err() {
@@ -432,6 +448,7 @@ pub fn start_lpr_system(
                             queue_latency_ms,
                             processing_latency_ms,
                             engine: engine_name.to_string(),
+                            ocr_model: Some(ocr_model_id.clone()),
                             detection_status: "CONFIRMED".to_string(),
                         };
 

@@ -10,6 +10,7 @@ mod handlers;
 mod lpr;
 mod metrics;
 mod models;
+mod zip_util;
 mod openapi;
 mod router;
 mod rtsp;
@@ -50,6 +51,27 @@ fn prune_backups(dir: &str, keep: usize) {
     files.sort_by_key(|(_, modified)| *modified);
     for (path, _) in files.iter().take(files.len() - keep) {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Salin semua file dalam direktori (rekursif, satu level subdir) — dipakai backup.
+fn copy_dir_files(src: &str, dst: &std::path::Path) {
+    let src_path = std::path::Path::new(src);
+    if !src_path.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dst);
+    let Ok(entries) = std::fs::read_dir(src_path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(name) = path.file_name() {
+            let _ = std::fs::copy(&path, dst.join(name));
+        }
     }
 }
 
@@ -276,6 +298,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if std::path::Path::new(enc_key).exists() {
                     let _ = std::fs::copy(enc_key, key_dir.join("encryption_key.txt"));
                 }
+
+                // Model OCR kustom + logo branding ikut backup (tidak ada di DB).
+                let models_src = std::env::var("MODELS_DIR")
+                    .unwrap_or_else(|_| "data/models".to_string());
+                copy_dir_files(&models_src, &std::path::Path::new(&backup_dir).join("models"));
+                let branding_src = std::env::var("BRANDING_DIR")
+                    .unwrap_or_else(|_| "data/branding".to_string());
+                copy_dir_files(&branding_src, &std::path::Path::new(&backup_dir).join("branding"));
 
                 prune_backups(&backup_dir, crate::config::usize_var("BACKUP_KEEP", 7).max(1));
             }

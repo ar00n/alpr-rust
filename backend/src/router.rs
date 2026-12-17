@@ -40,6 +40,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::get_history_handler))
         .routes(routes!(handlers::verify_plate))
         .routes(routes!(handlers::export_dataset))
+        .routes(routes!(handlers::export_dataset_zip))
         .routes(routes!(handlers::get_snapshot))
         .routes(routes!(handlers::get_allow_list, handlers::add_allow_list))
         .routes(routes!(handlers::delete_allow_list))
