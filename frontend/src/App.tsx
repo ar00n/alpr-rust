@@ -53,6 +53,8 @@ export default function App() {
   const [cameraFilter, setCameraFilter] = useState<string>('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [maxConfidence, setMaxConfidence] = useState('');
   const perPage = 10;
 
   const handleSearchChange = useCallback((newSearch: string) => {
@@ -68,8 +70,13 @@ export default function App() {
       camera_id: cameraFilter ? Number(cameraFilter) : undefined,
       from: dateFrom || undefined,
       to: dateTo || undefined,
+      status: statusFilter || undefined,
+      max_confidence:
+        maxConfidence !== '' && !Number.isNaN(Number(maxConfidence))
+          ? Number(maxConfidence) / 100
+          : undefined,
     }),
-    [page, perPage, search, cameraFilter, dateFrom, dateTo]
+    [page, perPage, search, cameraFilter, dateFrom, dateTo, statusFilter, maxConfidence]
   );
 
   const historyQueryKey = useMemo(() => {
@@ -318,6 +325,16 @@ export default function App() {
             }}
             dateFrom={dateFrom}
             dateTo={dateTo}
+            statusFilter={statusFilter}
+            onStatusFilterChange={(v) => {
+              setStatusFilter(v);
+              setPage(1);
+            }}
+            maxConfidence={maxConfidence}
+            onMaxConfidenceChange={(v) => {
+              setMaxConfidence(v);
+              setPage(1);
+            }}
             onDateFromChange={(v) => {
               setDateFrom(v);
               setPage(1);

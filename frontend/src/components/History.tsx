@@ -193,6 +193,10 @@ function SnapshotImage({ snapshotImage }: { snapshotImage?: string | null }) {
 interface HistoryProps {
   cameraFilter?: string;
   onCameraFilterChange?: (value: string) => void;
+  statusFilter?: string;
+  onStatusFilterChange?: (value: string) => void;
+  maxConfidence?: string;
+  onMaxConfidenceChange?: (value: string) => void;
   dateFrom?: string;
   dateTo?: string;
   onDateFromChange?: (value: string) => void;
@@ -213,6 +217,10 @@ interface HistoryProps {
 export default function History({
   cameraFilter = '',
   onCameraFilterChange,
+  statusFilter = '',
+  onStatusFilterChange,
+  maxConfidence = '',
+  onMaxConfidenceChange,
   dateFrom = '',
   dateTo = '',
   onDateFromChange,
@@ -251,7 +259,7 @@ export default function History({
     <Card>
       <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 space-y-0">
         <CardTitle>Scan History</CardTitle>
-        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
           <Button
             variant="outline"
             size="sm"
@@ -287,6 +295,34 @@ export default function History({
               </option>
             ))}
           </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => onStatusFilterChange?.(e.target.value)}
+            className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
+            title="Filter status verifikasi"
+          >
+            <option value="">Semua status</option>
+            <option value="unverified">Belum diverifikasi</option>
+            <option value="verified">Sudah benar</option>
+            <option value="corrected">Sudah dikoreksi</option>
+            <option value="uncertain">Masih ragu (?)</option>
+          </select>
+          <div className="relative">
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              step={5}
+              value={maxConfidence}
+              onChange={(e) => onMaxConfidenceChange?.(e.target.value)}
+              placeholder="Conf < %"
+              className="h-9 w-32"
+              title="Tampilkan yang confidence-nya di bawah angka ini (%)"
+            />
+            <span className="pointer-events-none absolute right-2 top-2.5 text-xs text-muted-foreground">
+              %
+            </span>
+          </div>
           <Input
             type="date"
             value={dateFrom}

@@ -25,6 +25,10 @@ pub struct PaginationParams {
     pub from: Option<String>,
     /// Tanggal akhir (YYYY-MM-DD), inklusif.
     pub to: Option<String>,
+    /// Filter status: unverified | verified | corrected | uncertain ('?').
+    pub status: Option<String>,
+    /// Hanya yang confidence-nya di bawah nilai ini (0..1, mis. 0.8 = <80%).
+    pub max_confidence: Option<f32>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -65,6 +69,17 @@ pub async fn get_history_handler(
     let search_pattern = params.plate.as_ref().map(|p| format!("%{p}%"));
     let from = params.from.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let to = params.to.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let status = params
+        .status
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| matches!(v.as_str(), "unverified" | "verified" | "corrected" | "uncertain"));
+    // Terima 0..1 atau persen (mis. 80 -> 0.8); nilai <= 0 diabaikan.
+    let max_conf = params
+        .max_confidence
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| if v > 1.0 { v / 100.0 } else { v })
+        .map(|v| v.min(1.0));
 
     let total: i64 = sqlx::query_scalar::<_, i64>(
         r#"
@@ -74,12 +89,21 @@ pub async fn get_history_handler(
           AND (?2 IS NULL OR camera_id = ?2)
           AND (?3 IS NULL OR date(timestamp) >= date(?3))
           AND (?4 IS NULL OR date(timestamp) <= date(?4))
+          AND (?5 IS NULL OR (
+                (?5 = 'unverified' AND is_correct IS NULL)
+             OR (?5 = 'verified' AND is_correct = 1)
+             OR (?5 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
+             OR (?5 = 'uncertain' AND corrected_plate LIKE '%?%')
+          ))
+          AND (?6 IS NULL OR confidence < ?6)
         "#,
     )
     .bind(&search_pattern)
     .bind(params.camera_id)
     .bind(from)
     .bind(to)
+    .bind(&status)
+    .bind(max_conf)
     .fetch_one(&state.db)
     .await
     .unwrap_or(0);
@@ -114,6 +138,13 @@ pub async fn get_history_handler(
           AND (?4 IS NULL OR camera_id = ?4)
           AND (?5 IS NULL OR date(timestamp) >= date(?5))
           AND (?6 IS NULL OR date(timestamp) <= date(?6))
+          AND (?7 IS NULL OR (
+                (?7 = 'unverified' AND is_correct IS NULL)
+             OR (?7 = 'verified' AND is_correct = 1)
+             OR (?7 = 'corrected' AND is_correct = 0 AND COALESCE(corrected_plate, '') NOT LIKE '%?%')
+             OR (?7 = 'uncertain' AND corrected_plate LIKE '%?%')
+          ))
+          AND (?8 IS NULL OR confidence < ?8)
         ORDER BY id DESC
         LIMIT ?2 OFFSET ?3
         "#,
@@ -124,6 +155,8 @@ pub async fn get_history_handler(
     .bind(params.camera_id)
     .bind(from)
     .bind(to)
+    .bind(&status)
+    .bind(max_conf)
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
