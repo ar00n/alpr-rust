@@ -8,6 +8,7 @@ import { useMjpegStream } from '@/src/hooks/useMjpegStream';
 import { useCameras, type Camera as CameraModel } from '@/lib/cameras';
 import RoiOverlay from './RoiOverlay';
 import ScanOverlay from './scan-overlay';
+import { useDetectionOverlay, type DetectionUpdate } from '@/src/hooks/useDetectionOverlay';
 
 type PlateReadEx = PlateRead & { camera_id?: number | null };
 
@@ -24,12 +25,14 @@ function CameraTile({
   showOverlay = true,
   onToggleMaximize,
   latestDetection,
+  liveDetection,
 }: {
   camera: CameraModel;
   maximized?: boolean;
   showOverlay?: boolean;
   onToggleMaximize?: () => void;
   latestDetection?: PlateReadEx;
+  liveDetection?: DetectionUpdate;
 }) {
   const frameAge = camera.last_frame_age_secs ?? null;
   const staleFrames = camera.running && frameAge !== null && frameAge > 10;
@@ -133,7 +136,9 @@ function CameraTile({
                   ? `${latestDetection.timestamp}|${latestDetection.id ?? latestDetection.plate}`
                   : null
               }
-              plate={latestDetection?.plate}
+              plate={liveDetection?.plate ?? latestDetection?.plate}
+              bbox={liveDetection?.bbox}
+              trackId={liveDetection?.track_id}
             />
           )}
 
@@ -171,6 +176,7 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
   };
 
   const focusedCamera = cameras?.find((c) => c.id === focusedId) ?? null;
+  const liveDetections = useDetectionOverlay();
   const latestByCamera = useMemo(() => {
     const map = new Map<number, PlateReadEx>();
     for (const plate of recentPlates as PlateReadEx[]) {
@@ -226,6 +232,7 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
               maximized
               showOverlay={showOverlay}
               latestDetection={latestByCamera.get(focusedCamera.id)}
+              liveDetection={liveDetections[focusedCamera.id]}
               onToggleMaximize={() => setFocusedId(null)}
             />
             <p className="text-center text-xs text-slate-400">
@@ -242,6 +249,7 @@ export default function LiveView({ recentPlates, isLoading, isError, onReload }:
                   camera={camera}
                   showOverlay={showOverlay}
                   latestDetection={latestByCamera.get(camera.id)}
+                  liveDetection={liveDetections[camera.id]}
                   onToggleMaximize={() => setFocusedId(camera.id)}
                 />
               ))}

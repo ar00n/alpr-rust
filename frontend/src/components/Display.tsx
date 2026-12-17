@@ -10,6 +10,7 @@ import { useAuthStore } from '@/src/store/useAuthStore';
 import { useBranding } from '@/lib/branding';
 import RoiOverlay from './RoiOverlay';
 import ScanOverlay from './scan-overlay';
+import { useDetectionOverlay, type DetectionUpdate } from '@/src/hooks/useDetectionOverlay';
 
 /**
  * Halaman kios untuk layar di lokasi: stream kamera + plat terakhir per kamera.
@@ -106,11 +107,13 @@ function DisplayTile({
   plates,
   showRoi,
   zoom,
+  liveDetection,
 }: {
   camera: Camera;
   plates: PlateReadEx[];
   showRoi: boolean;
   zoom: boolean;
+  liveDetection?: DetectionUpdate;
 }) {
   const { imgRef, status } = useMjpegStream({
     queryParams: { camera_id: camera.id },
@@ -195,7 +198,9 @@ function DisplayTile({
                 ? `${plates[0].timestamp}|${plates[0].id ?? plates[0].plate}`
                 : null
             }
-            plate={plates[0]?.plate}
+            plate={liveDetection?.plate ?? plates[0]?.plate}
+            bbox={liveDetection?.bbox}
+            trackId={liveDetection?.track_id}
           />
         )}
 
@@ -320,6 +325,7 @@ export default function Display() {
       }).then((r) => r.data.items),
   });
 
+  const liveDetections = useDetectionOverlay();
   const byCamera = useMemo(() => {
     const map = new Map<number, PlateReadEx[]>();
     for (const plate of history ?? []) {
@@ -434,6 +440,7 @@ export default function Display() {
                 plates={byCamera.get(camera.id) ?? []}
                 showRoi={showRoi}
                 zoom={forceZoom || Boolean(camera.display_zoom)}
+                liveDetection={liveDetections[camera.id]}
               />
             </div>
           ))}

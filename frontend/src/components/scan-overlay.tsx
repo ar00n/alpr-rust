@@ -21,10 +21,14 @@ export default function ScanOverlay({
   roi,
   detectionKey,
   plate,
+  bbox,
+  trackId,
 }: {
   roi?: string | null;
   detectionKey?: string | null;
   plate?: string | null;
+  bbox?: [number, number, number, number];
+  trackId?: number;
 }) {
   const [detected, setDetected] = useState(false);
 
@@ -38,8 +42,24 @@ export default function ScanOverlay({
     return () => window.clearTimeout(timeout);
   }, [detectionKey]);
 
+  const boxStyle = bbox
+    ? {
+        left: `${bbox[0]}%`,
+        top: `${bbox[1]}%`,
+        width: `${Math.max(0, bbox[2] - bbox[0])}%`,
+        height: `${Math.max(0, bbox[3] - bbox[1])}%`,
+      }
+    : undefined;
+
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+      {boxStyle && (
+        <div className="absolute rounded border-2 border-cyan-300 shadow-[0_0_14px_3px_rgba(103,232,249,0.8)] transition-all duration-150" style={boxStyle}>
+          <span className="absolute -top-5 left-0 rounded bg-cyan-300 px-1.5 py-0.5 text-[9px] font-bold text-slate-950">
+            {plate ?? 'PLAT'} · #{trackId ?? '—'}
+          </span>
+        </div>
+      )}
       <div
         className={`absolute rounded-md border border-emerald-300/50 ${detected ? 'scan-detected' : ''}`}
         style={roiStyle(roi)}

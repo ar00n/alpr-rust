@@ -143,7 +143,10 @@ export default function App() {
       ws.onmessage = (event) => {
         if (isUnmounted) return;
         try {
-          const newRead: PlateRead = JSON.parse(event.data);
+          const message = JSON.parse(event.data) as { type?: string; data?: unknown };
+          if (message.type === 'detection') return;
+          const newRead = message as PlateRead;
+          if (!newRead.plate || !newRead.timestamp) return;
           queryClient.setQueryData<PaginatedHistoryResponse>(historyQueryKeyRef.current, (oldData) => {
             if (!oldData) return oldData;
             return {

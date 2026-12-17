@@ -7,7 +7,7 @@ use sqlx::SqlitePool;
 use tokio::sync::{broadcast, watch};
 
 use crate::cameras::CameraSupervisor;
-use crate::models::{PipelineConfig, PlateRead};
+use crate::models::{DetectionUpdate, PipelineConfig, PlateRead};
 
 #[derive(Clone)]
 pub struct JWT {
@@ -20,6 +20,7 @@ pub struct JWT {
 pub struct AppState {
     pub db: SqlitePool,
     pub plate_tx: broadcast::Sender<PlateRead>,
+    pub detection_tx: broadcast::Sender<DetectionUpdate>,
     pub pipeline_config_tx: watch::Sender<PipelineConfig>,
     pub cameras: Arc<CameraSupervisor>,
     /// Throttle login: username -> (jumlah percobaan gagal, waktu percobaan pertama).
