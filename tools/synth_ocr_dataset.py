@@ -15,8 +15,8 @@ Keluaran:
     dataset_ocr/charset.txt        (A-Z, 0-9, spasi)
     dataset_ocr/preview.png        (contoh 12 gambar)
 
-Font: tools/fonts/INDONESIA_LICENSE_PLATE.ttf (fan-made, atribusi di
-tools/fonts/README.txt). Ganti dengan --font bila punya font lain.
+Font: semua .ttf di tools/fonts/ (default: INDONESIA_LICENSE_PLATE + FE_FONT, atribusi
+di tools/fonts/README.txt). Pilih tertentu dengan --font (boleh diulang).
 
 Catatan: data sintetis sebaiknya DICAMPUR crop asli dari History
 (Export dataset) sebelum training — lihat docs/TRAIN_OCR.md.
@@ -211,12 +211,21 @@ def main() -> None:
     ap.add_argument("--out", required=True, help="direktori output dataset")
     ap.add_argument("--count", type=int, default=3000, help="jumlah gambar train")
     ap.add_argument("--val", type=int, default=300, help="jumlah gambar validasi")
-    ap.add_argument("--font", default=str(Path(__file__).parent / "fonts" / "INDONESIA_LICENSE_PLATE.ttf"))
+    ap.add_argument(
+        "--font",
+        action="append",
+        help="file font (boleh diulang untuk campuran); default: semua .ttf di tools/fonts/",
+    )
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
-    if not Path(args.font).exists():
-        raise SystemExit(f"Font tidak ditemukan: {args.font}. Lihat tools/fonts/README.txt")
+    if args.font:
+        fonts = [str(Path(f)) for f in args.font]
+    else:
+        fonts = sorted(str(f) for f in (Path(__file__).parent / "fonts").glob("*.ttf"))
+    missing = [f for f in fonts if not Path(f).exists()]
+    if missing or not fonts:
+        raise SystemExit(f"Font tidak ditemukan: {missing or '(tidak ada di tools/fonts)'}")
 
     rng = random.Random(args.seed)
     np.random.seed(args.seed)
@@ -230,7 +239,7 @@ def main() -> None:
         text = random_plate(rng)
         # tinggi huruf/plat bervariasi: banyak yang kecil (lapangan) sampai besar
         final_h = int(rng.triangular(24, 96, 46))
-        img = render_plate(text, args.font, rng, final_h)
+        img = render_plate(text, rng.choice(fonts), rng, final_h)
         img = augment(img, rng)
         name = f"{split}_{idx:06d}_{text.replace(' ', '')}.jpg"
         q = rng.randint(35, 92)
@@ -263,7 +272,7 @@ def main() -> None:
             sd.text(((i % 4) * cell_w + 8, (i // 4) * cell_h + cell_h - 18), label, fill=(200, 200, 200), font=small)
         sheet.save(out / "preview.png")
 
-    print(f"selesai: {args.count} train + {args.val} val -> {out}")
+    print(f"selesai: {args.count} train + {args.val} val -> {out} (font: {len(fonts)})")
     print(f"label: {out / 'rec_gt_train.txt'} | charset: {out / 'charset.txt'} | pratinjau: {out / 'preview.png'}")
 
 

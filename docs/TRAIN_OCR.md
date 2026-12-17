@@ -30,8 +30,9 @@ Keluaran `dataset_ocr/`:
 - `charset.txt` — A-Z, 0-9, spasi
 - `preview.png` — 12 contoh untuk dicek kasat mata
 
-Ganti font dengan `--font /path/ke/font.ttf`. Font pembuat: `tools/fonts/INDONESIA_LICENSE_PLATE.ttf`
-(fan-made; lihat `tools/fonts/README.txt`).
+Default memakai **semua** `.ttf` di `tools/fonts/` (`INDONESIA_LICENSE_PLATE.ttf` + `FE_FONT.ttf`,
+campur per gambar) supaya model mengenal variasi gaya plat; pilih tertentu dengan `--font`
+(boleh diulang). Atribusi & catatan lisensi: `tools/fonts/README.txt`.
 
 ## 2. Tambahkan data asli (penting)
 

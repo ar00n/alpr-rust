@@ -61,7 +61,7 @@ def main() -> None:
     ap.add_argument("--synth", type=int, default=3000, help="jumlah gambar sintetis train")
     ap.add_argument("--val", type=int, default=300, help="jumlah gambar sintetis validasi")
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--font", default=str(Path(__file__).resolve().parent.parent / "fonts" / "INDONESIA_LICENSE_PLATE.ttf"))
+    ap.add_argument("--font", action="append", help="font (boleh diulang); default semua .ttf di tools/fonts/")
     ap.add_argument("--export-csv", help="CSV dari History -> Export dataset")
     ap.add_argument("--crops-dir", help="folder berisi file crop (alternatif unduh via API)")
     ap.add_argument("--api-url", default="http://localhost:8888", help="basis URL backend (untuk unduh crop)")
@@ -70,6 +70,11 @@ def main() -> None:
     args = ap.parse_args()
 
     rng = random.Random(args.seed)
+    fonts = args.font or sorted(
+        str(f) for f in (Path(__file__).resolve().parent.parent / "fonts").glob("*.ttf")
+    )
+    if not fonts:
+        raise SystemExit("Font tidak ditemukan di tools/fonts/")
     out = Path(args.out)
     tmp = out.parent / (out.stem + "_build")
     img_dir = tmp / "images"
@@ -85,7 +90,7 @@ def main() -> None:
     def make_synth(split: str, idx: int) -> str:
         text = S.random_plate(rng)
         h = int(rng.triangular(24, 96, 46))
-        im = S.render_plate(text, args.font, rng, h)
+        im = S.render_plate(text, rng.choice(fonts), rng, h)
         im = S.augment(im, rng)
         name = f"{split}_{idx:06d}.jpg"
         im.save(img_dir / name, "JPEG", quality=rng.randint(40, 92))

@@ -15,3 +15,14 @@ Perubahan dari file asli:
 
 Font ini punya glyph A-Z dan 0-9 saja (tanpa spasi); generator menggambar
 teks per karakter dan menambahkan jarak manual untuk spasi.
+
+---
+
+FE_FONT.ttf
+Sumber : FE-FONT.TTF (given pemilik proyek; metadata font "FE-Font", dibuat
+         1997 dengan Fontographer, tanpa keterangan lisensi di file).
+Guna   : acuan gaya font plat (bentuk angka 4 terbuka, huruf kotak) untuk
+         variasi data sintetis. Glyph A-Z a-z 0-9 + spasi; cmap ASCII standar
+         (tidak perlu dikonversi).
+Catatan: sama seperti font pertama, lisensi tidak eksplisit — sematkan atribusi
+         dan hapus dari repo bila tidak ingin mendistribusikannya.
