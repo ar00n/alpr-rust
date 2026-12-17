@@ -93,26 +93,47 @@ function VerifyCell({
   const [busy, setBusy] = useState(false);
   const [correctOpen, setCorrectOpen] = useState(false);
 
-  if (verified) {
+  if (verified || plate.verification_status?.toUpperCase() === 'UNVERIFIABLE') {
     return (
-      <span
-        className={`flex items-center gap-1.5 text-xs font-medium ${
-          plate.is_correct ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'
-        }`}
-        title={plate.corrected_plate ? `Seharusnya: ${plate.corrected_plate}` : undefined}
-      >
-        {plate.is_correct ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-        {plate.is_correct ? 'benar' : plate.corrected_plate ?? 'salah'}
-      </span>
-    );
-  }
-
-  if (plate.verification_status?.toUpperCase() === 'UNVERIFIABLE') {
-    return (
-      <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Archive size={14} />
-        Tidak dapat diverifikasi
-      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`flex items-center gap-1.5 text-xs font-medium ${
+            plate.verification_status?.toUpperCase() === 'UNVERIFIABLE'
+              ? 'text-muted-foreground'
+              : plate.is_correct
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-destructive'
+          }`}
+          title={plate.corrected_plate ? `Seharusnya: ${plate.corrected_plate}` : undefined}
+        >
+          {plate.verification_status?.toUpperCase() === 'UNVERIFIABLE' ? (
+            <Archive size={14} />
+          ) : plate.is_correct ? (
+            <CheckCircle2 size={14} />
+          ) : (
+            <XCircle size={14} />
+          )}
+          {plate.verification_status?.toUpperCase() === 'UNVERIFIABLE'
+            ? 'Tidak dapat diverifikasi'
+            : plate.is_correct
+              ? 'benar'
+              : plate.corrected_plate ?? 'salah'}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 px-2 text-[11px]"
+          onClick={() => setCorrectOpen(true)}
+        >
+          Koreksi ulang
+        </Button>
+        <PlateCorrectDialog
+          plate={plate}
+          open={correctOpen}
+          onOpenChange={setCorrectOpen}
+          onDone={onDone}
+        />
+      </div>
     );
   }
 
@@ -490,7 +511,7 @@ export default function History({
             </div>
           ) : plates.length > 0 ? (
             plates.map((p) => (
-              <div key={p.id} className="p-3 border rounded-lg flex items-center gap-3 bg-card shadow-sm">
+              <div key={p.id} className="flex flex-col items-stretch gap-3 rounded-lg border bg-card p-3 shadow-sm sm:flex-row sm:items-center">
                 <SnapshotImage
                   snapshotImage={
                     (p as PlateReadWithCamera).plate_crop_enhanced ??
@@ -498,9 +519,9 @@ export default function History({
                     p.snapshot_image
                   }
                 />
-                <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-base font-bold truncate">{p.plate}</span>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="truncate font-mono text-base font-bold">{p.plate}</span>
                     <Badge variant={p.confidence >= 0.9 ? 'default' : 'secondary'} className="shrink-0 text-xs">
                       {(p.confidence * 100).toFixed(1)}%
                     </Badge>
@@ -511,6 +532,9 @@ export default function History({
                       : ''}
                     {new Date(p.timestamp).toLocaleString()}
                   </p>
+                  <div className="pt-1">
+                    <VerifyCell plate={p as PlateReadWithCamera} onDone={onReload} />
+                  </div>
                 </div>
               </div>
             ))
