@@ -47,9 +47,9 @@ pub fn start_lpr_system(
             .unwrap_or_else(|_| "models/number-plate-yolo26n.onnx".to_string());
         // config::get = override DB (tune.*, mis. hasil "Pasang model" di UI) -> env -> default
         let ocr_model = crate::config::get("PLATE_OCR_MODEL")
-            .unwrap_or_else(|| "models/PP-OCRv6_small_rec_onnx.onnx".to_string());
+            .unwrap_or_else(|| "models/rec_plat.onnx".to_string());
         let ocr_dict = crate::config::get("PLATE_OCR_DICT")
-            .unwrap_or_else(|| "models/ppocrv6_dict.txt".to_string());
+            .unwrap_or_else(|| "models/charset_nospace.txt".to_string());
         tracing::info!(
             "[LPR] detektor: {} | OCR: {} | dict: {}",
             detector_path,

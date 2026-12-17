@@ -31,6 +31,9 @@ services:
       - ENABLE_OPENVINO=${ENABLE_OPENVINO:-false}
       # opsional: ganti detektor plat tanpa build ulang
       - PLATE_DETECTOR_MODEL=${PLATE_DETECTOR_MODEL:-models/number-plate-yolo26n.onnx}
+      # model OCR: default = model latihan Indonesia yang dibundel di image
+      - PLATE_OCR_MODEL=${PLATE_OCR_MODEL:-models/rec_plat.onnx}
+      - PLATE_OCR_DICT=${PLATE_OCR_DICT:-models/charset_nospace.txt}
       # engine LPR: rust (default) atau fastalpr (sidecar Python/ONNX)
       - LPR_ENGINE=${LPR_ENGINE:-rust}
       - FASTALPR_URL=${FASTALPR_URL:-http://alpr-ocr:8000}

@@ -192,3 +192,12 @@ docker run --rm -v "$PWD:/app" -v "$PWD/backend/models:/models:ro" python:3.12-s
 - Bila backend dipindah ke cloud/VPS tanpa GPU host: pakai tombol **"Unggah model dari
   komputer ini"** di Settings → Pelatihan Model OCR (unggah `rec_plat.onnx` +
   `charset_nospace.txt`), atau arahkan `OCR_TRAINER_URL` ke trainer di PC GPU lain.
+
+### Model dibundel di image + unduh/pilih dari UI
+
+`rec_plat.onnx` + `charset_nospace.txt` ikut dibundel di `backend/models/` dan menjadi
+default (`PLATE_OCR_MODEL=models/rec_plat.onnx`). Di **Settings → Pelatihan Model OCR →
+Model OCR tersedia**: daftar model (rec_plat, legacy PP-OCRv6, unggahan) dengan tombol
+**Unduh ONNX / Unduh dict** dan **Pakai model ini** (rollback = pilih legacy; backend restart
+otomatis). Endpoint: `GET /api/ocr-train/models`, `GET /api/ocr-train/models/{id}/{onnx|dict}`,
+`POST /api/ocr-train/models/select`.

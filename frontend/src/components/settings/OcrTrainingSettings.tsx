@@ -32,6 +32,16 @@ interface TrainStatus {
 }
 
 const QUERY_KEY = ['ocr-train-status'];
+const MODELS_KEY = ['ocr-models'];
+
+interface ModelItem {
+  id: string;
+  label: string;
+  model: string;
+  active: boolean;
+  onnx_bytes: number;
+  dict_ok: boolean;
+}
 
 const STATE_LABEL: Record<string, { text: string; cls: string }> = {
   running: { text: 'Berjalan', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
@@ -55,7 +65,40 @@ export default function OcrTrainingSettings() {
     meta: { suppressToast: true },
   });
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+  const { data: modelsData } = useQuery({
+    queryKey: MODELS_KEY,
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ active_model: string; items: ModelItem[] }>('/api/ocr-train/models').then(
+        (r) => r.data,
+      ),
+    refetchInterval: 5000,
+    meta: { suppressToast: true },
+  });
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    queryClient.invalidateQueries({ queryKey: MODELS_KEY });
+  };
+
+  const selectModel = useMutation({
+    mutationFn: (id: string) =>
+      AXIOS_INSTANCE.post<{ message?: string }>('/api/ocr-train/models/select', { id }).then(
+        (r) => r.data,
+      ),
+    onSuccess: () => setTimeout(invalidate, 9000),
+  });
+
+  const downloadModel = async (id: string, kind: 'onnx' | 'dict', filename: string) => {
+    const res = await AXIOS_INSTANCE.get(`/api/ocr-train/models/${id}/${kind}`, {
+      responseType: 'blob',
+    });
+    const url = URL.createObjectURL(res.data as Blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const start = useMutation({
     mutationFn: () => AXIOS_INSTANCE.post('/api/ocr-train/start'),
@@ -358,6 +401,87 @@ export default function OcrTrainingSettings() {
             )}
           </>
         )}
+
+        {/* Daftar model tersedia: pilih / unduh */}
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm font-medium">Model OCR tersedia</p>
+          <p className="text-xs text-muted-foreground">
+            Model yang dibundel di image Docker (model latihan Indonesia & model lama) serta model
+            unggahan. Bisa diunduh (.onnx + dict) atau dipilih untuk dipakai — backend restart
+            otomatis ±5–10 detik.
+          </p>
+          <div className="space-y-1.5">
+            {(modelsData?.items ?? []).map((m) => (
+              <div
+                key={m.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="flex flex-wrap items-center gap-2 font-medium">
+                    {m.label}
+                    {m.active && (
+                      <Badge
+                        variant="outline"
+                        className="border-transparent bg-emerald-500/15 text-[10px] text-emerald-600 dark:text-emerald-400"
+                      >
+                        aktif
+                      </Badge>
+                    )}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    <code>{m.model}</code> · {(m.onnx_bytes / 1e6).toFixed(1)} MB
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px]"
+                    disabled={m.onnx_bytes === 0}
+                    onClick={() => downloadModel(m.id, 'onnx', m.model.split('/').pop() || 'model.onnx')}
+                  >
+                    Unduh ONNX
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px]"
+                    disabled={!m.dict_ok}
+                    onClick={() => downloadModel(m.id, 'dict', 'charset_nospace.txt')}
+                  >
+                    Unduh dict
+                  </Button>
+                  {!m.active && (
+                    <Button
+                      size="sm"
+                      className="h-7 px-2 text-[11px]"
+                      disabled={selectModel.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Pakai "${m.label}"? Backend akan restart otomatis (~5-10 dtk).`,
+                          )
+                        ) {
+                          selectModel.mutate(m.id);
+                        }
+                      }}
+                    >
+                      Pakai model ini
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          {selectModel.data?.message && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400">
+              {selectModel.data.message}
+            </p>
+          )}
+          {selectModel.error && (
+            <p className="text-xs text-destructive">{getErrorMessage(selectModel.error)}</p>
+          )}
+        </div>
 
         {/* Unggah model dari komputer ini — selalu tersedia (termasuk saat trainer host mati / cloud) */}
         <div className="space-y-2 rounded-md border p-3">

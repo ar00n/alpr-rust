@@ -1,4 +1,9 @@
-use axum::{extract::State, Extension, Json};
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap},
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
 use serde_json::{json, Value};
 
 use crate::{
@@ -340,6 +345,191 @@ pub async fn ocr_train_uninstall(
     Ok(Json(json!({
         "ok": true,
         "message": "Kembali ke model default. Backend restart otomatis (~5-10 detik).",
+        "restarting": true
+    })))
+}
+
+
+#[derive(Clone)]
+struct ModelEntry {
+    id: &'static str,
+    label: &'static str,
+    model: &'static str,
+    dict: &'static str,
+}
+
+fn model_catalog() -> Vec<ModelEntry> {
+    let mut out = vec![
+        ModelEntry {
+            id: "rec_plat",
+            label: "Model latihan Indonesia (rec_plat) — dibundel di image",
+            model: "models/rec_plat.onnx",
+            dict: "models/charset_nospace.txt",
+        },
+        ModelEntry {
+            id: "legacy",
+            label: "Model bawaan lama (PP-OCRv6)",
+            model: "models/PP-OCRv6_small_rec_onnx.onnx",
+            dict: "models/ppocrv6_dict.txt",
+        },
+    ];
+    if std::path::Path::new("/app/data/models/rec_plat.onnx").exists() {
+        out.push(ModelEntry {
+            id: "custom",
+            label: "Model unggahan / hasil trainer (/app/data/models)",
+            model: "/app/data/models/rec_plat.onnx",
+            dict: "/app/data/models/charset_nospace.txt",
+        });
+    }
+    out
+}
+
+fn active_model_path() -> String {
+    crate::config::get("PLATE_OCR_MODEL").unwrap_or_else(|| "models/rec_plat.onnx".to_string())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ocr-train/models",
+    responses(
+        (status = 200, description = "Daftar model OCR tersedia (bawaan image + unggahan) & yang aktif"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "OCR Training"
+)]
+/// Daftar model OCR tersedia + status aktif (bisa diunduh / dipilih dari UI).
+pub async fn ocr_train_models(
+    State(_state): State<AppState>,
+    Extension(_user): Extension<User>,
+) -> Json<Value> {
+    let active = active_model_path();
+    let items: Vec<Value> = model_catalog()
+        .into_iter()
+        .map(|m| {
+            let size = std::fs::metadata(m.model).map(|x| x.len()).unwrap_or(0);
+            let dict_ok = std::path::Path::new(m.dict).exists();
+            json!({
+                "id": m.id,
+                "label": m.label,
+                "model": m.model,
+                "dict_path": m.dict,
+                "active": active == m.model || (m.id == "rec_plat" && active.is_empty()),
+                "onnx_bytes": size,
+                "dict_ok": dict_ok,
+            })
+        })
+        .collect();
+    Json(json!({ "active_model": active, "items": items }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ocr-train/models/{id}/{kind}",
+    params(
+        ("id" = String, Path, description = "rec_plat | legacy | custom"),
+        ("kind" = String, Path, description = "onnx | dict")
+    ),
+    responses(
+        (status = 200, description = "Isi file model (onnx) atau kamus (dict) untuk diunduh"),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Model tidak ditemukan", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "OCR Training"
+)]
+/// Unduh file model (.onnx) atau kamus (dict) dari daftar model tersedia.
+pub async fn ocr_train_model_download(
+    State(_state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path((id, kind)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    let entry = model_catalog()
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| AppError::not_found(format!("Model '{id}' tidak ditemukan")))?;
+    let path = match kind.as_str() {
+        "onnx" => entry.model,
+        "dict" => entry.dict,
+        _ => return Err(AppError::bad_request("kind harus 'onnx' atau 'dict'")),
+    };
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|e| AppError::not_found(format!("File {path} tidak bisa dibaca: {e}")))?;
+    let filename = std::path::Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_else(|| "model.bin".to_string());
+    let ctype = if kind == "onnx" {
+        "application/octet-stream"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, ctype.parse().unwrap());
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        format!("attachment; filename=\"{filename}\"").parse().unwrap(),
+    );
+    Ok((headers, bytes).into_response())
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct SelectModelPayload {
+    /// id dari GET /api/ocr-train/models (rec_plat | legacy | custom)
+    pub id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ocr-train/models/select",
+    request_body = SelectModelPayload,
+    responses(
+        (status = 200, description = "Model dipilih; backend restart otomatis untuk memuatnya"),
+        (status = 400, description = "Model tidak dikenal / file tidak ada", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "OCR Training"
+)]
+/// Pilih model OCR aktif dari daftar bawaan/unggahan (rollback cukup pilih 'legacy').
+pub async fn ocr_train_model_select(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<SelectModelPayload>,
+) -> Result<Json<Value>, AppError> {
+    let entry = model_catalog()
+        .into_iter()
+        .find(|m| m.id == payload.id)
+        .ok_or_else(|| AppError::bad_request(format!("Model '{}' tidak dikenal", payload.id)))?;
+    if !std::path::Path::new(entry.model).exists() {
+        return Err(AppError::bad_request(format!("File model {} tidak ada", entry.model)));
+    }
+    if !std::path::Path::new(entry.dict).exists() {
+        return Err(AppError::bad_request(format!("File dict {} tidak ada", entry.dict)));
+    }
+    for (key, value) in [
+        ("tune.PLATE_OCR_MODEL", entry.model.to_string()),
+        ("tune.PLATE_OCR_DICT", entry.dict.to_string()),
+    ] {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(&value)
+        .execute(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    }
+    crate::config::set_override("PLATE_OCR_MODEL", Some(entry.model));
+    crate::config::set_override("PLATE_OCR_DICT", Some(entry.dict));
+    tracing::info!("[OCR-TRAIN] model dipilih: {} ({})", entry.id, entry.model);
+    schedule_restart().await;
+    Ok(Json(json!({
+        "ok": true,
+        "message": format!("Model '{}' dipilih. Backend restart otomatis (~5-10 detik).", entry.label),
+        "model_path": entry.model,
         "restarting": true
     })))
 }
