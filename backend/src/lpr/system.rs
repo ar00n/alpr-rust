@@ -33,15 +33,14 @@ pub fn start_lpr_system(
     let db_pool_corr = db_pool.clone();
 
     tokio::task::spawn_blocking(move || {
-        // Mesin LPR: "rust" (YOLO+PaddleOCR lokal) atau "fastalpr" (sidecar Python).
-        let engine_mode =
-            std::env::var("LPR_ENGINE").unwrap_or_else(|_| "rust".to_string());
+        // Kedua mesin disiapkan supaya bisa dipilih per kamera / dari panel Setting
+        // tanpa restart: "rust" (YOLO+PaddleOCR lokal) atau "fastalpr" (sidecar Python).
         let fastalpr_url = std::env::var("FASTALPR_URL")
             .unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
-
-        if engine_mode.eq_ignore_ascii_case("fastalpr") {
-            tracing::info!("[LPR] engine: fastalpr sidecar di {}", fastalpr_url);
-        }
+        tracing::info!(
+            "[LPR] mesin tersedia: rust (lokal) & fastalpr (sidecar {})",
+            fastalpr_url
+        );
 
         // Semua model bisa diganti tanpa build ulang lewat env.
         let detector_path = std::env::var("PLATE_DETECTOR_MODEL")
@@ -57,29 +56,13 @@ pub fn start_lpr_system(
             ocr_dict
         );
 
-        enum Engine {
-            Local(Box<LprPipeline>),
-            Fast(FastAlprClient),
-        }
-
         let tile_grid: u32 = crate::config::u32_var("PLATE_TILE_GRID", 1).clamp(1, 4);
         let tile_overlap: f32 =
             crate::config::f32_var("PLATE_TILE_OVERLAP", 0.15).clamp(0.0, 0.4);
 
-        let engine_name = if engine_mode.eq_ignore_ascii_case("fastalpr") {
-            "fastalpr"
-        } else {
-            "rust"
-        };
-
-        let mut engine = if engine_mode.eq_ignore_ascii_case("fastalpr") {
-            Engine::Fast(FastAlprClient::new(fastalpr_url))
-        } else {
-            Engine::Local(Box::new(
-                LprPipeline::new(&detector_path, &ocr_model, &ocr_dict)
-                    .expect("Failed to initialize ONNX pipeline"),
-            ))
-        };
+        let fast_client = FastAlprClient::new(fastalpr_url);
+        let mut local_engine = LprPipeline::new(&detector_path, &ocr_model, &ocr_dict)
+            .expect("Failed to initialize ONNX pipeline");
 
         // Voting multi-frame: satu plat harus terbaca identik beberapa kali sebelum
         // dianggap sah (mengurangi salah-baca yang berujung gerbang terbuka).
@@ -104,6 +87,9 @@ pub fn start_lpr_system(
         // Kamus koreksi hasil belajar dari koreksi manusia (dimuat ulang tiap 5 dtk).
         let mut corrections: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
+        // Pilihan mesin LPR per kamera (None = ikut global LPR_ENGINE).
+        let mut camera_engines: std::collections::HashMap<i64, Option<String>> =
+            std::collections::HashMap::new();
         let mut corrections_at = std::time::Instant::now() - Duration::from_secs(60);
 
         let rt = tokio::runtime::Handle::current();
@@ -121,7 +107,9 @@ pub fn start_lpr_system(
                 break;
             };
 
-            if corrections_at.elapsed().as_secs() >= 5 {
+            // Muat ulang tiap 5 dtk, atau segera bila kamera baru belum ada di cache
+            // (supaya pilihan mesin LPR kamera baru langsung berlaku di frame pertama).
+            if corrections_at.elapsed().as_secs() >= 5 || !camera_engines.contains_key(&camera_id) {
                 corrections_at = std::time::Instant::now();
                 if let Ok(rows) = rt.block_on(
                     sqlx::query_as::<_, (String, String)>(
@@ -130,6 +118,14 @@ pub fn start_lpr_system(
                     .fetch_all(&db_pool_corr),
                 ) {
                     corrections = rows.into_iter().collect();
+                }
+                if let Ok(rows) = rt.block_on(
+                    sqlx::query_as::<_, (i64, Option<String>)>(
+                        "SELECT id, lpr_engine FROM cameras",
+                    )
+                    .fetch_all(&db_pool_corr),
+                ) {
+                    camera_engines = rows.into_iter().collect();
                 }
             }
 
@@ -147,15 +143,17 @@ pub fn start_lpr_system(
             drop(map);
             excludes.apply(&mut rgb, frame.width, frame.height);
 
-            let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> =
-                match &mut engine {
-                Engine::Local(pipeline) => {
-                    let out = pipeline
-                        .recognize_plate_from_rgb(&rgb, frame.width, frame.height, roi)
-                        .map_err(|e| e.to_string());
-                    out
-                }
-                Engine::Fast(client) => {
+            // Pilih mesin per frame: pilihan kamera, kalau kosong ikut setelan global.
+            let global_engine =
+                crate::config::get("LPR_ENGINE").unwrap_or_else(|| "rust".to_string());
+            let effective_engine = camera_engines
+                .get(&camera_id)
+                .and_then(|v| v.clone())
+                .unwrap_or(global_engine);
+            let use_fast = effective_engine.trim().eq_ignore_ascii_case("fastalpr");
+            let engine_name = if use_fast { "fastalpr" } else { "rust" };
+
+            let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> = if use_fast {
                     if tile_grid <= 1 {
                         let encoded = crate::lpr::fastalpr::frame_to_jpeg(
                             &rgb,
@@ -166,7 +164,7 @@ pub fn start_lpr_system(
                         );
 
                         match encoded {
-                            Some((jpeg, offset)) => rt.block_on(client.detect(jpeg, offset)),
+                            Some((jpeg, offset)) => rt.block_on(fast_client.detect(jpeg, offset)),
                             None => Err("gagal encode frame -> JPEG".to_string()),
                         }
                     } else {
@@ -185,7 +183,7 @@ pub fn start_lpr_system(
                         let mut counters = crate::metrics::EngineCounters::default();
 
                         for (jpeg, offset) in tiles {
-                            match rt.block_on(client.detect(jpeg, offset)) {
+                            match rt.block_on(fast_client.detect(jpeg, offset)) {
                                 Ok((candidates, tile_counters)) => {
                                     counters.ocr_attempted += tile_counters.ocr_attempted;
                                     counters.ocr_ok += tile_counters.ocr_ok;
@@ -214,7 +212,10 @@ pub fn start_lpr_system(
 
                         Ok((merged.into_values().collect(), counters))
                     }
-                }
+            } else {
+                local_engine
+                    .recognize_plate_from_rgb(&rgb, frame.width, frame.height, roi)
+                    .map_err(|e| e.to_string())
             };
 
             let processing_latency_ms = started.elapsed().as_millis() as u64;

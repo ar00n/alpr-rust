@@ -82,6 +82,20 @@ export default function TuningSettings() {
 
   const set = (patch: Partial<Tuning>) => save.mutate(patch);
 
+  // Setelan global mesin LPR (bisa ditimpa per kamera di Settings > Kamera)
+  const { data: engineData } = useQuery({
+    queryKey: ['lpr-engine'],
+    queryFn: () =>
+      AXIOS_INSTANCE.get<{ engine: string }>('/api/settings/lpr-engine').then((r) => r.data),
+  });
+  const saveEngine = useMutation({
+    mutationFn: (engine: string) =>
+      AXIOS_INSTANCE.put<{ engine: string }>('/api/settings/lpr-engine', { engine }).then(
+        (r) => r.data,
+      ),
+    onSuccess: (res) => queryClient.setQueryData(['lpr-engine'], res),
+  });
+
   if (isLoading || !data) {
     return (
       <Card className="w-full min-w-full h-fit">
@@ -106,6 +120,25 @@ export default function TuningSettings() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-7">
+        <div className="space-y-2 rounded-md border p-3">
+          <Label htmlFor="lprEngineGlobal">Mesin pembaca plat (LPR) — default semua kamera</Label>
+          <select
+            id="lprEngineGlobal"
+            value={engineData?.engine ?? 'rust'}
+            disabled={!engineData || saveEngine.isPending}
+            onChange={(e) => saveEngine.mutate(e.target.value)}
+            className="flex h-10 w-full items-center rounded-md border border-input bg-background px-3 py-2 text-sm"
+          >
+            <option value="rust">Rust lokal (YOLO + PaddleOCR)</option>
+            <option value="fastalpr">FastALPR sidecar (cct-xs-v2)</option>
+          </select>
+          <p className="text-xs text-muted-foreground">
+            Berlaku langsung (tanpa restart) untuk kamera yang tidak punya pilihan mesin sendiri
+            (Settings → Kamera → Edit → “Mesin LPR kamera ini”). Uji A/B: FastALPR terbaca lebih
+            baik pada beberapa crop nyata (mis. angka 4), tetapi belum diuji untuk semua kamera.
+          </p>
+        </div>
+
         <Row
           label="Kepekaan mendeteksi plat"
           display={`${Math.round(data.PLATE_DETECTOR_CONF * 100)}%`}

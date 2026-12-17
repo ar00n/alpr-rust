@@ -162,6 +162,10 @@ Aktifkan sidecar:
 ```bash
 # .env
 LPR_ENGINE=fastalpr
+
+> Mesin LPR bisa dipilih tanpa restart: **Settings → Deteksi → Mesin pembaca plat**
+> (default global) dan **Settings → Kamera → Edit → Mesin LPR kamera ini** (per kamera,
+> kosong = ikut global). `LPR_ENGINE` di env hanya default awal.
 FASTALPR_URL=http://alpr-ocr:8000
 ```
 

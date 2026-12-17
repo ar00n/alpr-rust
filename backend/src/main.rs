@@ -137,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     let db_cameras = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
     )
     .fetch_all(&db)
     .await?;

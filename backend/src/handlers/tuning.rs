@@ -130,3 +130,70 @@ pub async fn update_tuning(
 
     Ok(Json(current_values()))
 }
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct LprEngineResponse {
+    /// "rust" atau "fastalpr" (setelan global, dipakai kamera tanpa pilihan sendiri)
+    pub engine: String,
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct LprEnginePayload {
+    pub engine: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/settings/lpr-engine",
+    responses(
+        (status = 200, description = "Mesin LPR global", body = LprEngineResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Settings"
+)]
+pub async fn get_lpr_engine() -> Json<LprEngineResponse> {
+    let raw = config::get("LPR_ENGINE").unwrap_or_else(|| "rust".to_string());
+    let engine = if raw.trim().eq_ignore_ascii_case("fastalpr") {
+        "fastalpr"
+    } else {
+        "rust"
+    };
+    Json(LprEngineResponse {
+        engine: engine.to_string(),
+    })
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/settings/lpr-engine",
+    request_body = LprEnginePayload,
+    responses(
+        (status = 200, description = "Mesin LPR global diubah (berlaku tanpa restart)", body = LprEngineResponse),
+        (status = 400, description = "Nilai tidak valid", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Settings"
+)]
+pub async fn update_lpr_engine(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Json(payload): Json<LprEnginePayload>,
+) -> Result<Json<LprEngineResponse>, AppError> {
+    let engine = payload.engine.trim().to_ascii_lowercase();
+    if engine != "rust" && engine != "fastalpr" {
+        return Err(AppError::bad_request("Mesin LPR harus 'rust' atau 'fastalpr'"));
+    }
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('tune.LPR_ENGINE', ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(&engine)
+    .execute(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+    config::set_override("LPR_ENGINE", Some(&engine));
+    tracing::info!("[SETTING] mesin LPR global diubah ke '{}'", engine);
+    Ok(Json(LprEngineResponse { engine }))
+}

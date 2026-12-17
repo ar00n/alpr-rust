@@ -15,6 +15,8 @@ export interface Camera {
   exclude_zones?: string | null;
   /** Area yang diabaikan (poligon bebas): "x,y;x,y;x,y|..." persen. null = tidak ada. */
   exclude_polygons?: string | null;
+  /** Mesin LPR kamera ini: "rust" | "fastalpr" | null = ikut global. */
+  lpr_engine?: string | null;
   /** Umur frame terakhir (detik). null kalau kamera tidak berjalan. */
   last_frame_age_secs?: number | null;
   /** Tampilkan zoom area ROI kamera ini di layar kios. */
@@ -29,6 +31,7 @@ export interface CameraPayload {
   roi?: string | null;
   exclude_zones?: string | null;
   exclude_polygons?: string | null;
+  lpr_engine?: string | null;
   display_zoom?: boolean;
 }
 

@@ -13,6 +13,15 @@ use crate::{
     state::AppState,
 };
 
+/// Mesin LPR per kamera: None/kosong = ikut global; hanya 'rust' / 'fastalpr'.
+fn clean_engine(payload: &CameraPayload) -> Option<String> {
+    payload
+        .lpr_engine
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+}
+
 fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
     if payload.name.trim().is_empty() {
         return Err(AppError::bad_request("Nama kamera wajib diisi"));
@@ -37,6 +46,13 @@ fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
         if crate::models::Roi::parse_list(zones).is_empty() {
             return Err(AppError::bad_request(
                 "Area dikecualikan harus 'x1,y1,x2,y2' persen, dipisah ';'",
+            ));
+        }
+    }
+    if let Some(engine) = clean_engine(payload) {
+        if engine != "rust" && engine != "fastalpr" {
+            return Err(AppError::bad_request(
+                "Mesin LPR harus 'rust' atau 'fastalpr' (atau kosong = ikut global)",
             ));
         }
     }
@@ -116,7 +132,7 @@ pub async fn list_cameras(
     Extension(user): Extension<User>,
 ) -> Result<Json<Vec<CameraResponse>>, AppError> {
     let cameras = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom FROM cameras ORDER BY id",
     )
     .fetch_all(&state.db)
     .await
@@ -189,9 +205,9 @@ pub async fn create_camera(
 
     let camera = sqlx::query_as::<_, Camera>(
         r#"
-        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom
+        INSERT INTO cameras (name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom
         "#,
     )
     .bind(payload.name.trim())
@@ -201,6 +217,7 @@ pub async fn create_camera(
     .bind(&payload.roi)
     .bind(&payload.exclude_zones)
     .bind(&payload.exclude_polygons)
+    .bind(clean_engine(&payload))
     .bind(&auth_enc)
     .bind(payload.display_zoom)
     .fetch_one(&state.db)
@@ -240,7 +257,7 @@ pub async fn update_camera(
 
     // Kredensial lama dipakai bila form tidak mengirim ulang (mis. hanya ubah ROI).
     let existing: Option<Camera> = sqlx::query_as::<_, Camera>(
-        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom FROM cameras WHERE id = ?",
+        "SELECT id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom FROM cameras WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -285,9 +302,9 @@ pub async fn update_camera(
     let camera = sqlx::query_as::<_, Camera>(
         r#"
         UPDATE cameras
-        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, exclude_zones = ?, exclude_polygons = ?, rtsp_auth_enc = ?, display_zoom = ?
+        SET name = ?, rtsp_url = ?, fps = ?, enabled = ?, roi = ?, exclude_zones = ?, exclude_polygons = ?, lpr_engine = ?, rtsp_auth_enc = ?, display_zoom = ?
         WHERE id = ?
-        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, rtsp_auth_enc, display_zoom
+        RETURNING id, name, rtsp_url, fps, enabled, roi, exclude_zones, exclude_polygons, lpr_engine, rtsp_auth_enc, display_zoom
         "#,
     )
     .bind(payload.name.trim())
@@ -297,6 +314,7 @@ pub async fn update_camera(
     .bind(&payload.roi)
     .bind(&payload.exclude_zones)
     .bind(&payload.exclude_polygons)
+    .bind(clean_engine(&payload))
     .bind(&auth_enc)
     .bind(payload.display_zoom)
     .bind(id)

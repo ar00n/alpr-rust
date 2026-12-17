@@ -62,6 +62,8 @@ pub struct Camera {
     pub exclude_zones: Option<String>,
     /// Area yang diabaikan (poligon bebas): "x1,y1;x2,y2;x3,y3|..." persen.
     pub exclude_polygons: Option<String>,
+    /// Mesin LPR kamera ini: "rust" | "fastalpr" | None (ikut setelan global).
+    pub lpr_engine: Option<String>,
     /// Kredensial RTSP terenkripsi (JSON {"username","password"}). Tidak dikirim ke klien.
     #[serde(skip)]
     pub rtsp_auth_enc: Option<String>,
@@ -275,6 +277,9 @@ pub struct CameraPayload {
     /// Area yang diabaikan (poligon bebas): "x1,y1;x2,y2;x3,y3|..." persen.
     #[serde(default)]
     pub exclude_polygons: Option<String>,
+    /// Mesin LPR: "rust" | "fastalpr" | null/kosong = ikut setelan global.
+    #[serde(default)]
+    pub lpr_engine: Option<String>,
     /// Kredensial RTSP (dienkripsi sebelum disimpan). Kosong = tanpa kredensial.
     #[serde(default)]
     pub username: Option<String>,

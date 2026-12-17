@@ -20,6 +20,7 @@ const emptyForm = {
   roi: '',
   exclude_zones: '',
   exclude_polygons: '',
+  lpr_engine: '',
   display_zoom: false,
 };
 
@@ -75,6 +76,7 @@ export default function CamerasSettings() {
       roi: camera.roi ?? '',
       exclude_zones: camera.exclude_zones ?? '',
       exclude_polygons: camera.exclude_polygons ?? '',
+      lpr_engine: camera.lpr_engine ?? '',
       display_zoom: Boolean(camera.display_zoom),
     });
     setError(null);
@@ -150,6 +152,11 @@ export default function CamerasSettings() {
                     {camera.display_zoom && (
                       <Badge variant="secondary" className="text-[10px]">
                         zoom kios
+                      </Badge>
+                    )}
+                    {camera.lpr_engine && (
+                      <Badge variant="outline" className="text-[10px]">
+                        LPR: {camera.lpr_engine}
                       </Badge>
                     )}
                   </p>
@@ -305,6 +312,24 @@ export default function CamerasSettings() {
               </li>
               <li>Disarankan menyisakan ruang 1–2% di tepi plat agar plat tidak ikut terpotong.</li>
             </ul>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="camEngine">Mesin LPR kamera ini</Label>
+            <select
+              id="camEngine"
+              value={form.lpr_engine}
+              onChange={(e) => setForm({ ...form, lpr_engine: e.target.value })}
+              className="flex h-10 w-full items-center rounded-md border border-input bg-background px-3 py-2 text-sm"
+            >
+              <option value="">Ikut setelan global (Settings → Deteksi)</option>
+              <option value="rust">Rust lokal (YOLO + PaddleOCR)</option>
+              <option value="fastalpr">FastALPR sidecar (cct-xs-v2)</option>
+            </select>
+            <p className="text-xs text-muted-foreground">
+              Boleh beda per kamera, mis. POS 7 memakai FastALPR (lebih bagus untuk angka 4)
+              sementara kamera lain tetap Rust. Berlaku otomatis dalam ±5 detik.
+            </p>
           </div>
 
           <label className="flex items-start gap-2 text-sm text-muted-foreground">
