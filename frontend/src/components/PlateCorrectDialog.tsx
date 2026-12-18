@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2, Check, X, PencilLine } from 'lucide-react';
+import { Loader2, Check, X, PencilLine, RotateCcw } from 'lucide-react';
 
 import {
   Dialog,
@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { useGetSnapshot } from '@/lib/rust_api/schema';
 import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { getErrorMessage } from '@/src/main';
+import { replaceCorrectionChar } from '@/lib/plate-correction-utils';
 
 export interface CorrectablePlate {
   id?: number | null;
@@ -135,16 +136,7 @@ export default function PlateCorrectDialog({
   const valid = Boolean(layout) && chars.some((c) => c !== '?');
 
   const setCharAt = (i: number, value: string) => {
-    const ch = value.toUpperCase().replace(/[^A-Z0-9?]/g, '').slice(-1);
-    setChars((prev) => {
-      const next = [...prev];
-      if (!ch) {
-        next.splice(i, 1); // kosongkan = hapus karakter
-      } else {
-        next[i] = ch;
-      }
-      return next;
-    });
+    setChars((prev) => replaceCorrectionChar(prev, i, value));
   };
 
   const onTextChange = (value: string) => {
@@ -268,7 +260,20 @@ export default function PlateCorrectDialog({
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-xs font-medium text-muted-foreground">Per bagian (klik & ubah)</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-muted-foreground">Per bagian (klik & ubah)</p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 gap-1 px-2 text-xs"
+                onClick={() => setChars(original)}
+                disabled={busy !== null}
+                title="Kembalikan hasil OCR awal"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Kembalikan OCR
+              </Button>
+            </div>
             <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-muted/30 p-3">
               {chars.length === 0 ? (
                 <span className="text-xs text-muted-foreground">(kosong)</span>
@@ -291,7 +296,7 @@ export default function PlateCorrectDialog({
               spellCheck={false}
             />
             <p className="text-[11px] text-muted-foreground">
-              Pakai <code className="rounded bg-muted px-1">?</code> untuk huruf/angka yang tidak
+              Mengosongkan kotak per bagian menjadi <code className="rounded bg-muted px-1">?</code> agar jumlah posisi tetap. Untuk menambah atau menghapus posisi, ubah Teks lengkap. Pakai <code className="rounded bg-muted px-1">?</code> untuk huruf/angka yang tidak
               yakin (mis. <span className="font-mono">L 809? UCE</span>). Koreksi berpola{' '}
               <code className="rounded bg-muted px-1">?</code> tetap disimpan &amp; dilindungi dari
               pembersihan, tetapi tidak dipakai untuk kamus belajar OCR / dataset latih.
