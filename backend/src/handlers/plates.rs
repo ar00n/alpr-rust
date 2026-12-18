@@ -576,7 +576,7 @@ pub async fn export_dataset_zip(
               AND (?1 IS NULL OR camera_id = ?1)
               AND (?2 IS NULL OR date(timestamp) >= date(?2))
               AND (?3 IS NULL OR date(timestamp) <= date(?3))
-              AND (?4 IS NULL OR plate LIKE ?4)
+              AND (?4 IS NULL OR plate LIKE ?4 OR corrected_plate LIKE ?4)
               AND (?5 IS NULL OR confidence < ?5)
               AND (?6 IS NULL OR (
                     (?6 = 'verified' AND (verification_status = 'VERIFIED' OR (verification_status IS NULL AND is_correct = 1)))
