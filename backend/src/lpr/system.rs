@@ -1,7 +1,8 @@
 use moka::sync::Cache;
 use sqlx::{Pool, Sqlite};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch, Semaphore};
 use tokio::task::JoinSet;
 
 use super::batch::{BBox, BatchEntry, PlateBatch};
@@ -62,8 +63,7 @@ pub fn start_lpr_system(
         );
 
         let tile_grid: u32 = crate::config::u32_var("PLATE_TILE_GRID", 1).clamp(1, 4);
-        let tile_overlap: f32 =
-            crate::config::f32_var("PLATE_TILE_OVERLAP", 0.15).clamp(0.0, 0.4);
+        let tile_overlap: f32 = crate::config::f32_var("PLATE_TILE_OVERLAP", 0.15).clamp(0.0, 0.4);
 
         // Identitas model OCR (nama file + ukuran KB) untuk mengukur akurasi per model.
         let local_model_id = {
@@ -71,7 +71,9 @@ pub fn start_lpr_system(
                 .file_name()
                 .map(|f| f.to_string_lossy().to_string())
                 .unwrap_or_else(|| ocr_model.clone());
-            let kb = std::fs::metadata(&ocr_model).map(|m| m.len() / 1024).unwrap_or(0);
+            let kb = std::fs::metadata(&ocr_model)
+                .map(|m| m.len() / 1024)
+                .unwrap_or(0);
             format!("rust:{name} ({kb}KB)")
         };
 
@@ -193,7 +195,8 @@ pub fn start_lpr_system(
                 local_model_id.clone()
             };
 
-            let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> = if use_fast {
+            let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> =
+                if use_fast {
                     if tile_grid <= 1 {
                         let encoded = crate::lpr::fastalpr::frame_to_jpeg(
                             &rgb,
@@ -444,8 +447,13 @@ pub fn start_lpr_system(
                         // plat yang sama (B/G, C/D, 7/4). Gabungkan kandidat mirip
                         // (jarak edit <= 2) dalam jendela vote supaya tidak tiap varian
                         // menjadi "plat baru".
-                        let mut group: Option<((i64, String), u32, std::time::Instant, String, f32)> =
-                            None;
+                        let mut group: Option<(
+                            (i64, String),
+                            u32,
+                            std::time::Instant,
+                            String,
+                            f32,
+                        )> = None;
                         for (k, (count, first, best_plate, best_conf)) in votes.iter() {
                             if k.0 != camera_id
                                 || now_instant.duration_since(first).as_secs() >= vote_window
@@ -540,7 +548,12 @@ pub fn start_lpr_system(
                                     processing_latency_ms,
                                     engine: engine_name.to_string(),
                                     ocr_model: Some(ocr_model_id.clone()),
-                                    detection_status: if char_uncertain { "UNCERTAIN" } else { "UNCONFIRMED" }.to_string(),
+                                    detection_status: if char_uncertain {
+                                        "UNCERTAIN"
+                                    } else {
+                                        "UNCONFIRMED"
+                                    }
+                                    .to_string(),
                                 };
                                 if event_tx.blocking_send(event).is_err() {
                                     break;
@@ -591,7 +604,12 @@ pub fn start_lpr_system(
                             processing_latency_ms,
                             engine: engine_name.to_string(),
                             ocr_model: Some(ocr_model_id.clone()),
-                            detection_status: if char_uncertain { "UNCERTAIN" } else { "CONFIRMED" }.to_string(),
+                            detection_status: if char_uncertain {
+                                "UNCERTAIN"
+                            } else {
+                                "CONFIRMED"
+                            }
+                            .to_string(),
                         };
 
                         if event_tx.blocking_send(event).is_err() {
@@ -614,6 +632,9 @@ pub fn start_lpr_system(
     tokio::spawn(async move {
         // Track in-flight persistence and gate tasks so they aren't killed mid-flight
         let mut tasks = JoinSet::new();
+        let second_opinion_slots = Arc::new(Semaphore::new(
+            crate::config::usize_var("SECOND_OPINION_CONCURRENCY", 2).clamp(1, 4),
+        ));
 
         loop {
             tokio::select! {
@@ -623,6 +644,9 @@ pub fn start_lpr_system(
                     let db_for_db = db_pool.clone();
                     let plate_tx_clone = plate_tx.clone();
                     let snapshot_dir = snapshot_dir.clone();
+                    let webhook_enabled = config_rx.borrow().webhook_enabled;
+                    let encryption_key_for_webhook = encryption_key.clone();
+                    let second_opinion_slots_for_task = second_opinion_slots.clone();
 
                     // Branch A: Persistence Task
                     tasks.spawn(async move {
@@ -646,6 +670,8 @@ pub fn start_lpr_system(
                         } else {
                             None
                         };
+                        let crop_path_for_webhook = crop_path.clone();
+                        let crop_path_for_opinion = crop_path.clone();
 
                         let read = db::log_read(
                             &event_for_db,
@@ -658,7 +684,51 @@ pub fn start_lpr_system(
                         crate::metrics::on_persist(event_for_db.camera_id, read.is_some());
 
                         if let Some(plate_read) = read {
+                            if crate::config::bool_var("SECOND_OPINION_ENABLED", true)
+                                && event_for_db.engine.eq_ignore_ascii_case("rust")
+                            {
+                                if let (Some(read_id), Some(crop_path)) =
+                                    (plate_read.id, crop_path_for_opinion)
+                                {
+                                    let db_for_opinion = db_for_db.clone();
+                                    let snapshot_dir_for_opinion = snapshot_dir.clone();
+                                    let rust_plate = plate_read.plate.clone();
+                                    let slots = second_opinion_slots_for_task.clone();
+                                    if let Ok(slot) = slots.try_acquire_owned() {
+                                        tokio::spawn(async move {
+                                            let _slot = slot;
+                                            crate::lpr::second_opinion::compare_and_store(
+                                                &db_for_opinion,
+                                                read_id,
+                                                &rust_plate,
+                                                &crop_path,
+                                                &snapshot_dir_for_opinion,
+                                            )
+                                            .await;
+                                        });
+                                    } else {
+                                        tracing::debug!(
+                                            plate_read_id = read_id,
+                                            "[OCR] antrean saran model penuh; dilewati"
+                                        );
+                                    }
+                                }
+                            }
                             let _ = plate_tx_clone.send(plate_read);
+                        }
+                        // WEBHOOK: hanya untuk plat terkonfirmasi, setelah crop tersimpan.
+                        // Tetap jalankan meski insert history gagal, seperti perilaku sebelumnya.
+                        if webhook_enabled && event_for_db.detection_status == "CONFIRMED" {
+                            let _ = gate::trigger_webhook(
+                                &db_for_db,
+                                &encryption_key_for_webhook,
+                                &event_for_db.plate,
+                                event_for_db.camera_id,
+                                event_for_db.confidence,
+                                crop_path_for_webhook.as_deref(),
+                                &snapshot_dir,
+                            )
+                            .await;
                         }
 
                     });
@@ -668,24 +738,11 @@ pub fn start_lpr_system(
                     let db_for_gate = db_pool.clone();
                     let encryption_key_clone = encryption_key.clone();
                     let gate_enabled = config_rx.borrow().gate_enabled;
-                    let webhook_enabled = config_rx.borrow().webhook_enabled;
 
                     tasks.spawn(async move {
                         // Kandidat UNCONFIRMED tidak boleh memicu webhook maupun gate.
                         if event_for_gate.detection_status != "CONFIRMED" {
                             return;
-                        }
-
-                        // WEBHOOK: untuk SETIAP plat terkonfirmasi, tidak tergantung allow list.
-                        if webhook_enabled {
-                            let _ = gate::trigger_webhook(
-                                &db_for_gate,
-                                &encryption_key_clone,
-                                &event_for_gate.plate,
-                                event_for_gate.camera_id,
-                                event_for_gate.confidence,
-                            )
-                            .await;
                         }
 
                         // GATE: hanya plat di allow list dan hanya jika saklar gerbang aktif.
@@ -775,26 +832,9 @@ fn flush_due_batches(
     true
 }
 
-/// Jarak edit (Levenshtein) antar dua teks plat — dipakai untuk mengelompokkan
-/// hasil OCR yang mirip (1-2 huruf berbeda) sebagai kendaraan yang sama.
-fn plate_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = if ca == cb { 0 } else { 1 };
-            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
-}
-
 #[cfg(test)]
 mod dedupe_tests {
-    use super::plate_distance;
+    use crate::lpr::plate::plate_distance;
 
     #[test]
     fn distances_match_real_ocr_variants() {
@@ -803,6 +843,8 @@ mod dedupe_tests {
         assert!(plate_distance("B7673TDA", "G7673TDA") <= 2);
         assert!(plate_distance("B7673TDA", "B7473TDA") <= 2);
         assert!(plate_distance("B7673TDA", "S7673TOA") <= 2);
+        // Karakter '?' adalah wildcard untuk OCR yang tidak yakin.
+        assert!(plate_distance("H3?35?", "H3635FK") <= 2);
         // Plat berbeda tidak boleh dianggap sama
         assert!(plate_distance("B7673TDA", "L5255T") > 2);
         assert!(plate_distance("W3007CH", "B1234XYZ") > 2);

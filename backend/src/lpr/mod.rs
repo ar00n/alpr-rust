@@ -5,6 +5,7 @@ mod pipeline;
 pub mod plate;
 mod recognition;
 pub mod services;
+pub mod second_opinion;
 pub mod system;
 mod tracker;
 mod utils;
