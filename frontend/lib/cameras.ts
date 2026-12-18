@@ -15,7 +15,7 @@ export interface Camera {
   exclude_zones?: string | null;
   /** Area yang diabaikan (poligon bebas): "x,y;x,y;x,y|..." persen. null = tidak ada. */
   exclude_polygons?: string | null;
-  /** Mesin LPR kamera ini: "rust" | "fastalpr" | null = ikut global. */
+  /** Mesin LPR: "rust" | "fastalpr" | "fastalpr-ocr" | null = ikut global. */
   lpr_engine?: string | null;
   /** Umur frame terakhir (detik). null kalau kamera tidak berjalan. */
   last_frame_age_secs?: number | null;

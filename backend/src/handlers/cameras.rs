@@ -13,13 +13,28 @@ use crate::{
     state::AppState,
 };
 
-/// Mesin LPR per kamera: None/kosong = ikut global; hanya 'rust' / 'fastalpr'.
+/// Mesin LPR per kamera: None/kosong = ikut global.
 fn clean_engine(payload: &CameraPayload) -> Option<String> {
     payload
         .lpr_engine
         .as_deref()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())
+}
+
+fn is_supported_engine(engine: &str) -> bool {
+    matches!(engine, "rust" | "fastalpr" | "fastalpr-ocr")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn accepts_rust_fastalpr_and_fastalpr_ocr_engines() {
+        assert!(super::is_supported_engine("rust"));
+        assert!(super::is_supported_engine("fastalpr"));
+        assert!(super::is_supported_engine("fastalpr-ocr"));
+        assert!(!super::is_supported_engine("dual"));
+    }
 }
 
 fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
@@ -55,9 +70,9 @@ fn validate_payload(payload: &CameraPayload) -> Result<(), AppError> {
         }
     }
     if let Some(engine) = clean_engine(payload) {
-        if engine != "rust" && engine != "fastalpr" {
+        if !is_supported_engine(&engine) {
             return Err(AppError::bad_request(
-                "Mesin LPR harus 'rust' atau 'fastalpr' (atau kosong = ikut global)",
+                "Mesin LPR harus 'rust', 'fastalpr', 'fastalpr-ocr', atau kosong = ikut global",
             ));
         }
     }

@@ -1,12 +1,30 @@
 use reqwest::{Client, Method, Url};
-use std::time::Duration;
 use serde_json::Value;
 use std::net::IpAddr;
 use std::net::ToSocketAddrs;
+use std::time::Duration;
 
 use crate::error::AppError;
 
 const MAX_ACTION_RESPONSE_BYTES: usize = 1024 * 1024;
+
+fn retry_wait(status: u16, body: &str, attempt: u32) -> Duration {
+    let default = Duration::from_millis(300 * u64::from(attempt));
+    if status != 429 {
+        return default;
+    }
+
+    // Telegram (dan beberapa provider lain) mengirim retry_after dalam detik.
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/parameters/retry_after")
+                .and_then(Value::as_u64)
+        })
+        .map(|secs| Duration::from_secs(secs.clamp(1, 30)).max(default))
+        .unwrap_or(default)
+}
 
 async fn read_response_body(response: reqwest::Response) -> Result<String, AppError> {
     if response
@@ -123,6 +141,8 @@ pub struct ActionContext {
     /// Waktu kejadian (RFC3339, UTC).
     pub timestamp: String,
     pub confidence: f32,
+    /// Path absolut crop plat yang sudah disimpan untuk attachment webhook.
+    pub plate_crop_path: Option<String>,
 }
 
 impl ActionContext {
@@ -134,6 +154,7 @@ impl ActionContext {
             camera_name: "TEST".to_string(),
             timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             confidence: 1.0,
+            plate_crop_path: None,
         }
     }
 }
@@ -176,7 +197,7 @@ pub fn humanize_timestamp(rfc3339: &str) -> String {
 
 /// Ganti variabel template:
 /// `${LICENCE_PLATE}`, `${CAMERA_ID}`, `${CAMERA_NAME}`, `${TIMESTAMP}`,
-/// `${TIMESTAMP_LOCAL}`, `${CONFIDENCE}`.
+/// `${TIMESTAMP_LOCAL}`, `${CONFIDENCE}`, `${PLATE_CROP}`.
 pub fn render_template(template: &str, ctx: &ActionContext) -> String {
     let mut out = template.to_string();
     for (token, value) in [
@@ -189,6 +210,10 @@ pub fn render_template(template: &str, ctx: &ActionContext) -> String {
             json_escape(&humanize_timestamp(&ctx.timestamp)),
         ),
         ("${CONFIDENCE}", format!("{:.2}", ctx.confidence)),
+        (
+            "${PLATE_CROP}",
+            json_escape(ctx.plate_crop_path.as_deref().unwrap_or("")),
+        ),
     ] {
         out = out.replace(token, &value);
     }
@@ -236,9 +261,16 @@ pub async fn execute_action(
         .build()
         .map_err(|e| AppError::internal(format!("Failed to configure action client: {e}")))?;
     let mut request = client.request(method, url);
+    let uses_plate_crop = template
+        .map(|body| body.contains("${PLATE_CROP}"))
+        .unwrap_or(false);
 
     if let Some(headers_obj) = headers_val.and_then(|v| v.as_object()) {
         for (key, value) in headers_obj {
+            // Multipart menentukan Content-Type beserta boundary sendiri.
+            if uses_plate_crop && key.eq_ignore_ascii_case("content-type") {
+                continue;
+            }
             if let Some(val_str) = value.as_str() {
                 request = request.header(key, val_str);
             }
@@ -288,10 +320,63 @@ pub async fn execute_action(
     if let Some(body_tmpl) = template {
         let final_body = render_template(body_tmpl, ctx);
 
-        if serde_json::from_str::<Value>(&final_body).is_ok() {
-            request = request.header("Content-Type", "application/json");
+        if uses_plate_crop {
+            let Some(crop_path) = ctx.plate_crop_path.as_deref() else {
+                return Err(AppError::bad_request(
+                    "PLATE_CROP hanya tersedia saat action dipicu oleh event kamera",
+                ));
+            };
+            let metadata = serde_json::from_str::<Value>(&final_body).map_err(|_| {
+                AppError::bad_request(
+                    "Body dengan PLATE_CROP harus berupa object JSON dengan field attachment",
+                )
+            })?;
+            let Some(fields) = metadata.as_object() else {
+                return Err(AppError::bad_request(
+                    "Body dengan PLATE_CROP harus berupa object JSON",
+                ));
+            };
+            let crop_bytes = tokio::fs::read(crop_path)
+                .await
+                .map_err(|_| AppError::bad_request("File crop plat tidak tersedia"))?;
+            let filename = std::path::Path::new(crop_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("plate-crop.webp")
+                .to_string();
+            let mut form = reqwest::multipart::Form::new();
+            let mut attached = false;
+
+            for (key, value) in fields {
+                if value.as_str() == Some(crop_path) {
+                    let part = reqwest::multipart::Part::bytes(crop_bytes.clone())
+                        .file_name(filename.clone())
+                        .mime_str("image/webp")
+                        .map_err(|e| AppError::internal(format!("Invalid image MIME type: {e}")))?;
+                    form = form.part(key.clone(), part);
+                    attached = true;
+                } else {
+                    let text = match value {
+                        Value::String(value) => value.clone(),
+                        Value::Null => String::new(),
+                        _ => value.to_string(),
+                    };
+                    form = form.text(key.clone(), text);
+                }
+            }
+
+            if !attached {
+                return Err(AppError::bad_request(
+                    "Letakkan ${PLATE_CROP} sebagai nilai field file, misalnya \"photo\": \"${PLATE_CROP}\"",
+                ));
+            }
+            request = request.multipart(form);
+        } else {
+            if serde_json::from_str::<Value>(&final_body).is_ok() {
+                request = request.header("Content-Type", "application/json");
+            }
+            request = request.body(final_body);
         }
-        request = request.body(final_body);
     }
 
     // Retry dengan backoff singkat: gerbang/endpoint lokal sering timeout sesaat.
@@ -318,13 +403,14 @@ pub async fn execute_action(
                 let retryable = status >= 500 || status == 429;
                 if retryable && attempt < retry_max {
                     attempt += 1;
-                    let wait = Duration::from_millis(300 * u64::from(attempt));
+                    let wait = retry_wait(status, &body, attempt);
                     tracing::warn!(
-                        "[ACTION] status {} -> retry {}/{} dalam {:?}",
+                        "[ACTION] status {} -> retry {}/{} dalam {:?}: {}",
                         status,
                         attempt,
                         retry_max,
-                        wait
+                        wait,
+                        body.chars().take(200).collect::<String>()
                     );
                     tokio::time::sleep(wait).await;
                     continue;
@@ -366,6 +452,7 @@ mod template_tests {
             camera_name: "TS3 \"MASUK\"".to_string(),
             timestamp: "2026-12-15T08:30:00Z".to_string(),
             confidence: 0.973,
+            plate_crop_path: None,
         };
         let out = render_template(
             r#"{"plate":"${LICENCE_PLATE}","cam":${CAMERA_ID},"name":"${CAMERA_NAME}","at":"${TIMESTAMP}","conf":${CONFIDENCE}}"#,
@@ -394,6 +481,137 @@ mod template_tests {
     #[test]
     fn leaves_unknown_tokens_untouched() {
         let ctx = ActionContext::sample();
-        assert_eq!(render_template("x ${TIDAK_ADA} y", &ctx), "x ${TIDAK_ADA} y");
+        assert_eq!(
+            render_template("x ${TIDAK_ADA} y", &ctx),
+            "x ${TIDAK_ADA} y"
+        );
+    }
+
+    #[test]
+    fn renders_plate_crop_variable_for_attachment_fields() {
+        let mut ctx = ActionContext::sample();
+        ctx.plate_crop_path = Some("/app/data/W3007CH_123_crop.webp".to_string());
+
+        assert_eq!(
+            render_template(r#"{"photo":"${PLATE_CROP}"}"#, &ctx),
+            r#"{"photo":"/app/data/W3007CH_123_crop.webp"}"#
+        );
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    fn header_end(request: &[u8]) -> Option<usize> {
+        request.windows(4).position(|window| window == b"\r\n\r\n")
+    }
+
+    #[test]
+    fn honors_telegram_retry_after() {
+        let body = r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":2}}"#;
+        assert_eq!(retry_wait(429, body, 1), Duration::from_secs(2));
+        assert_eq!(retry_wait(500, body, 2), Duration::from_millis(600));
+    }
+
+    #[tokio::test]
+    async fn sends_plate_crop_as_multipart_file() {
+        let _env_guard = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let previous_private_setting = std::env::var_os("WEBHOOK_ALLOW_PRIVATE");
+        std::env::set_var("WEBHOOK_ALLOW_PRIVATE", "true");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut content_length = None;
+
+            loop {
+                let mut chunk = [0u8; 4096];
+                let count = stream.read(&mut chunk).await.unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..count]);
+
+                if let Some(end) = header_end(&request) {
+                    if content_length.is_none() {
+                        content_length =
+                            String::from_utf8_lossy(&request[..end])
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())
+                                        .flatten()
+                                });
+                    }
+                    if content_length.is_some_and(|length| request.len() >= end + 4 + length) {
+                        break;
+                    }
+                }
+            }
+
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await
+                .unwrap();
+            request
+        });
+
+        let crop_path = std::env::temp_dir().join(format!(
+            "alpr-action-test-{}.webp",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        tokio::fs::write(&crop_path, b"fake-webp").await.unwrap();
+        let crop_path_string = crop_path.to_string_lossy().into_owned();
+        let ctx = ActionContext {
+            plate: "W3007CH".to_string(),
+            camera_id: 4,
+            camera_name: "TS3".to_string(),
+            timestamp: "2026-12-15T08:30:00Z".to_string(),
+            confidence: 0.973,
+            plate_crop_path: Some(crop_path_string),
+        };
+        let headers = serde_json::json!({"Content-Type": "application/json"});
+
+        let result = execute_action(
+            &format!("http://{address}"),
+            "POST",
+            Some(r#"{"chat_id":"-100123","photo":"${PLATE_CROP}","caption":"${LICENCE_PLATE}"}"#),
+            Some(&headers),
+            "NONE",
+            None,
+            &ctx,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let request = server.await.unwrap();
+        tokio::fs::remove_file(&crop_path).await.unwrap();
+        match previous_private_setting {
+            Some(value) => std::env::set_var("WEBHOOK_ALLOW_PRIVATE", value),
+            None => std::env::remove_var("WEBHOOK_ALLOW_PRIVATE"),
+        }
+
+        assert_eq!(result.0, 200);
+        let request_text = String::from_utf8_lossy(&request);
+        assert!(request_text.contains("multipart/form-data; boundary="));
+        assert!(request_text.contains("name=\"photo\"; filename=\""));
+        assert!(request_text.contains("name=\"chat_id\""));
+        assert!(request_text.contains("W3007CH"));
+        assert!(request
+            .windows(b"fake-webp".len())
+            .any(|part| part == b"fake-webp"));
     }
 }

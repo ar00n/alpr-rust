@@ -4,6 +4,7 @@ use axum::{
     http::header,
     response::{IntoResponse, Response},
 };
+use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -13,6 +14,93 @@ use crate::{
     models::{PlateRead, User, VerificationStatus, VerifyPlatePayload},
     state::AppState,
 };
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DerivedImageResponse {
+    pub filename: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DerivedImagePayload {
+    pub points: Option<[[f32; 2]; 4]>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/history/{id}/enhance/{mode}",
+    params(
+        ("id" = i64, Path, description = "History ID"),
+        ("mode" = String, Path, description = "gray, rectify, atau esrgan")
+    ),
+    responses(
+        (status = 200, description = "Derived image generated", body = DerivedImageResponse),
+        (status = 400, description = "Invalid mode or image", body = AppErrorResponse),
+        (status = 404, description = "History/crop not found", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "History"
+)]
+pub async fn enhance_history_image(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path((id, mode)): Path<(i64, String)>,
+    Json(payload): Json<DerivedImagePayload>,
+) -> Result<Json<DerivedImageResponse>, AppError> {
+    let crop: Option<String> = sqlx::query_scalar("SELECT plate_crop FROM plate_reads WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .flatten();
+    let crop = crop.ok_or_else(|| AppError::not_found("Crop plat tidak ditemukan"))?;
+    let safe = crate::validation::validate_snapshot_filename(&crop)
+        .map_err(AppError::bad_request)?;
+
+    let filename = match mode.trim().to_ascii_lowercase().as_str() {
+        "esrgan" => crate::lpr::services::snapshot::upscale_crop_on_demand(
+            Some(safe),
+            &state.snapshot_dir,
+        )
+        .await
+        .ok_or_else(|| AppError::bad_request("Gagal membuat gambar ESRGAN"))?,
+        "rectify" => crate::lpr::services::snapshot::rectify_crop_on_demand(
+            Some(safe),
+            &state.snapshot_dir,
+            payload.points.as_ref(),
+        )
+        .await
+        .ok_or_else(|| AppError::bad_request("Sudut plat tidak cukup jelas untuk diluruskan"))?,
+        "gray" => {
+            let (filename, encoded) = {
+                let input = tokio::fs::read(PathBuf::from(&state.snapshot_dir).join(safe))
+                    .await
+                    .map_err(|_| AppError::not_found("File crop tidak ditemukan"))?;
+                let image = image::load_from_memory(&input)
+                    .map_err(|_| AppError::bad_request("Crop bukan gambar yang valid"))?;
+                let gray = image::DynamicImage::ImageLuma8(image.to_luma8()).to_rgb8();
+                let gray = image::DynamicImage::ImageRgb8(gray);
+                let encoded = webp::Encoder::from_image(&gray)
+                    .map_err(|_| AppError::bad_request("Gagal encode gambar gray"))?
+                    .encode(88.0)
+                    .to_vec();
+                let stem = std::path::Path::new(safe)
+                    .file_stem()
+                    .and_then(|v| v.to_str())
+                    .ok_or_else(|| AppError::bad_request("Nama crop tidak valid"))?;
+                (format!("{stem}_gray.webp"), encoded)
+            };
+            tokio::fs::write(PathBuf::from(&state.snapshot_dir).join(&filename), &*encoded)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            filename
+        }
+        _ => return Err(AppError::bad_request("Mode harus gray, rectify, atau esrgan")),
+    };
+
+    Ok(Json(DerivedImageResponse { filename }))
+}
+
 
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]
 #[into_params(parameter_in = Query)]
@@ -244,14 +332,14 @@ pub async fn second_opinion(
     let url = std::env::var("FASTALPR_URL")
         .unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
     let client = FastAlprClient::new(url);
-    let (candidates, _) = client
-        .detect(bytes, (0.0, 0.0))
+    let candidate = client
+        .recognize(bytes)
         .await
         .map_err(|e| AppError::bad_request(format!("Model pembanding tidak tersedia: {e}")))?;
 
     Ok(Json(SecondOpinionResponse {
         model: "FastALPR".to_string(),
-        suggestions: candidates
+        suggestions: candidate
             .into_iter()
             .map(|candidate| SecondOpinionSuggestion {
                 plate: candidate.plate,

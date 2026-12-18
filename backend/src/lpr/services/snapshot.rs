@@ -119,7 +119,15 @@ pub async fn upscale_crop(crop_path: Option<&str>, snapshot_dir: &str) -> Option
     if !crate::config::bool_var("UPSCALE_ENABLED", false) {
         return None;
     }
+    upscale_crop_inner(crop_path, snapshot_dir).await
+}
 
+/// Buat ESRGAN atas permintaan operator, tanpa bergantung pada toggle otomatis.
+pub async fn upscale_crop_on_demand(crop_path: Option<&str>, snapshot_dir: &str) -> Option<String> {
+    upscale_crop_inner(crop_path, snapshot_dir).await
+}
+
+async fn upscale_crop_inner(crop_path: Option<&str>, snapshot_dir: &str) -> Option<String> {
     let crop_name = crop_path?;
     let source_name = Path::new(crop_name).file_name()?.to_str()?;
     let input = tokio::fs::read(Path::new(snapshot_dir).join(source_name))
@@ -164,6 +172,49 @@ pub async fn upscale_crop(crop_path: Option<&str>, snapshot_dir: &str) -> Option
         .await
         .ok()?;
     Some(enhanced_name)
+}
+
+/// Buat crop turunan dengan perspective correction untuk review operator.
+pub async fn rectify_crop_on_demand(
+    crop_path: Option<&str>,
+    snapshot_dir: &str,
+    points: Option<&[[f32; 2]; 4]>,
+) -> Option<String> {
+    let crop_name = crop_path?;
+    let source_name = Path::new(crop_name).file_name()?.to_str()?;
+    let input = tokio::fs::read(Path::new(snapshot_dir).join(source_name)).await.ok()?;
+    if input.is_empty() || input.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+
+    let url = std::env::var("RECTIFY_URL")
+        .unwrap_or_else(|_| "http://alpr-ocr:8000/rectify".to_string());
+    let client = reqwest::Client::new();
+    let mut request = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "image/webp")
+        .body(input);
+    if let Some(points) = points {
+        request = request.header("x-rectify-points", serde_json::to_string(points).ok()?);
+    }
+    let response = tokio::time::timeout(Duration::from_secs(15), request.send())
+    .await
+    .ok()?
+    .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let output = response.bytes().await.ok()?;
+    if output.is_empty() || output.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+
+    let stem = Path::new(source_name).file_stem()?.to_str()?;
+    let filename = format!("{stem}_rectified.webp");
+    tokio::fs::write(Path::new(snapshot_dir).join(&filename), &output)
+        .await
+        .ok()?;
+    Some(filename)
 }
 
 /// Hapus file tertua sampai batas ukuran terpenuhi, kecuali `protected`

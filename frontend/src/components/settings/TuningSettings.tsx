@@ -134,7 +134,8 @@ export default function TuningSettings() {
             className="flex h-10 w-full items-center rounded-md border border-input bg-background px-3 py-2 text-sm"
           >
             <option value="rust">Rust lokal (YOLO + PaddleOCR)</option>
-            <option value="fastalpr">FastALPR sidecar (cct-xs-v2)</option>
+            <option value="fastalpr">FastALPR penuh (deteksi + OCR)</option>
+            <option value="fastalpr-ocr">FastALPR OCR (deteksi Rust)</option>
           </select>
           <p className="text-xs text-muted-foreground">
             Berlaku langsung (tanpa restart) untuk kamera yang tidak punya pilihan mesin sendiri

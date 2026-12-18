@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use super::plate::plate_distance;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BBox {
     pub x1: f32,
@@ -178,21 +180,6 @@ fn support_count<T>(entries: &[BatchEntry<T>], index: usize) -> usize {
         .iter()
         .filter(|other| plate_distance(&entries[index].plate, &other.plate) <= 2)
         .count()
-}
-
-fn plate_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = if ca == cb { 0 } else { 1 };
-            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
-        }
-        prev = cur;
-    }
-    prev[b.len()]
 }
 
 #[cfg(test)]

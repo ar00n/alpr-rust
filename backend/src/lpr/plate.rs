@@ -65,6 +65,29 @@ pub fn canonicalize(raw: &str) -> String {
         .collect()
 }
 
+/// Jarak edit antar plat untuk mengelompokkan varian OCR.
+///
+/// Tanda `?` berarti karakter yang tidak yakin, sehingga cocok dengan karakter
+/// apa pun tanpa menambah biaya substitusi.
+pub fn plate_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb || *ca == '?' || *cb == '?' {
+                0
+            } else {
+                1
+            };
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
 /// Aturan format plat yang bisa dikonfigurasi lewat env (default = perilaku lama).
 #[derive(Debug, Clone, Copy)]
 pub struct FormatRule {
@@ -480,6 +503,13 @@ mod tests {
         assert!(super::mask_uncertain_chars("L554GE", &[0.2; 6], "L554GE", 0.70).is_none());
         // threshold 0 -> None
         assert!(super::mask_uncertain_chars("L554GE", &scores, "L554GE", 0.0).is_none());
+    }
+
+    #[test]
+    fn plate_distance_treats_unknown_characters_as_wildcards() {
+        assert!(plate_distance("H3?35?", "H3635FK") <= 2);
+        assert!(plate_distance("?3635FK", "W3635FK") <= 2);
+        assert!(plate_distance("W3635FK", "B1234XYZ") > 2);
     }
 
     #[test]

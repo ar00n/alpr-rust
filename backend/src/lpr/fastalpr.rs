@@ -17,6 +17,14 @@ struct DetectResponse {
 }
 
 #[derive(Deserialize)]
+struct RecognizeResponse {
+    text: String,
+    confidence: f32,
+    #[serde(default)]
+    char_confidence: Vec<f32>,
+}
+
+#[derive(Deserialize)]
 struct DetectedPlate {
     text: String,
     confidence: f32,
@@ -36,6 +44,53 @@ impl FastAlprClient {
             url,
             client: reqwest::Client::new(),
         }
+    }
+
+    pub async fn recognize(&self, jpeg: Vec<u8>) -> Result<Option<PlateCandidate>, String> {
+        let raw = self
+            .client
+            .post(format!("{}/recognize", self.url.trim_end_matches('/')))
+            .header("content-type", "image/jpeg")
+            .timeout(Duration::from_secs(5))
+            .body(jpeg)
+            .send()
+            .await
+            .map_err(|e| format!("sidecar: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("sidecar status: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("sidecar body: {e}"))?;
+
+        let response: RecognizeResponse =
+            serde_json::from_slice(&raw).map_err(|e| format!("sidecar json: {e}"))?;
+        if response.text.trim().is_empty() {
+            return Ok(None);
+        }
+
+        let Some(normalized) = crate::lpr::plate::normalize_plate(&response.text) else {
+            return Ok(None);
+        };
+        let raw_scores = if response.char_confidence.len() == response.text.chars().count() {
+            response.char_confidence.clone()
+        } else {
+            vec![response.confidence; response.text.chars().count()]
+        };
+
+        Ok(Some(PlateCandidate {
+            plate: normalized,
+            raw_scores,
+            raw: response.text,
+            confidence: response.confidence,
+            bbox: BoundingBox {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 0.0,
+                y2: 0.0,
+                score: response.confidence,
+                class_id: 0,
+            },
+        }))
     }
 
     /// `offset` = posisi crop ROI di frame penuh, supaya bbox bisa dikembalikan.
@@ -103,6 +158,13 @@ impl FastAlprClient {
 
         Ok((out, counters))
     }
+}
+
+pub fn image_to_jpeg(image: &image::DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality);
+    encoder.encode_image(image).ok()?;
+    Some(jpeg)
 }
 
 /// Frame RGB -> daftar JPEG per tile (ROI dulu, lalu grid tile di dalamnya).

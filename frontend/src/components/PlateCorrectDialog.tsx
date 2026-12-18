@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2, Check, X, PencilLine, RotateCcw, Bot } from 'lucide-react';
+import { Loader2, Check, X, PencilLine, RotateCcw, Bot, WandSparkles } from 'lucide-react';
 
 import {
   Dialog,
@@ -16,6 +16,7 @@ import { useGetSnapshot } from '@/lib/rust_api/schema';
 import { AXIOS_INSTANCE } from '@/lib/rust_api/custom-axios';
 import { getErrorMessage } from '@/src/main';
 import { replaceCorrectionChar } from '@/lib/plate-correction-utils';
+import PerspectiveCropEditor, { type PerspectivePoint } from './PerspectiveCropEditor';
 
 export interface CorrectablePlate {
   id?: number | null;
@@ -103,6 +104,9 @@ export default function PlateCorrectDialog({
   } | null>(null);
   const [secondOpinionLoading, setSecondOpinionLoading] = useState(false);
   const [secondOpinionError, setSecondOpinionError] = useState<string | null>(null);
+  const [derivedImage, setDerivedImage] = useState<{ mode: 'gray' | 'rectify' | 'esrgan'; url: string } | null>(null);
+  const [derivedBusy, setDerivedBusy] = useState<'gray' | 'rectify' | 'esrgan' | null>(null);
+  const [manualEditor, setManualEditor] = useState(false);
 
   useEffect(() => {
     if (!open || !plate) return;
@@ -113,7 +117,41 @@ export default function PlateCorrectDialog({
     setChars(initial);
     setError(null);
     setBusy(null);
+    setDerivedBusy(null);
+    setManualEditor(false);
+    setDerivedImage((previous) => {
+      if (previous) URL.revokeObjectURL(previous.url);
+      return null;
+    });
   }, [open, plate?.id, plate?.plate]);
+
+  const generateDerivedImage = async (
+    mode: 'gray' | 'rectify' | 'esrgan',
+    points?: PerspectivePoint[],
+  ) => {
+    if (!plate?.id) return;
+    setDerivedBusy(mode);
+    setError(null);
+    try {
+      const result = await AXIOS_INSTANCE.post<{ filename: string }>(
+        `/api/history/${plate.id}/enhance/${mode}`,
+        { points: points?.length === 4 ? points : undefined },
+      );
+      const image = await AXIOS_INSTANCE.get<Blob>(
+        `/api/snapshot/${encodeURIComponent(result.data.filename)}`,
+        { responseType: 'blob' },
+      );
+      const url = URL.createObjectURL(image.data);
+      setDerivedImage((previous) => {
+        if (previous) URL.revokeObjectURL(previous.url);
+        return { mode, url };
+      });
+    } catch (err) {
+      setError(getErrorMessage(err) || 'Gagal membuat gambar bantuan');
+    } finally {
+      setDerivedBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (!open || !plate?.id || !plate.plate_crop) {
@@ -266,17 +304,93 @@ export default function PlateCorrectDialog({
         </DialogHeader>
 
         <div className="space-y-3">
-          <div className="flex min-h-24 items-center justify-center overflow-hidden rounded-lg border bg-slate-950 p-2">
-            {imageUrl ? (
-              <img
-                src={imageUrl}
-                alt="Crop plat"
-                className="max-h-44 w-auto max-w-full rounded object-contain"
+          <div className="space-y-2">
+            <div className="flex min-h-24 items-center justify-center overflow-hidden rounded-lg border bg-slate-950 p-2">
+              {imageUrl ? (
+                <img
+                  src={imageUrl}
+                  alt="Crop plat asli"
+                  className="max-h-44 w-auto max-w-full rounded object-contain"
+                />
+              ) : (
+                <span className="text-xs text-slate-500">
+                  {imageLoading || snapshotName ? 'Memuat gambar…' : 'Tidak ada gambar crop'}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1 text-xs"
+                disabled={!plate?.id || derivedBusy !== null}
+                onClick={() => generateDerivedImage('gray')}
+              >
+                {derivedBusy === 'gray' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <WandSparkles className="h-3.5 w-3.5" />}
+                Gray / bersihkan
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1 text-xs"
+                disabled={!plate?.id || derivedBusy !== null}
+                onClick={() => generateDerivedImage('esrgan')}
+              >
+                {derivedBusy === 'esrgan' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <WandSparkles className="h-3.5 w-3.5" />}
+                ESRGAN / perjelas
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1 text-xs"
+                disabled={!plate?.id || derivedBusy !== null}
+                onClick={() => generateDerivedImage('rectify')}
+              >
+                {derivedBusy === 'rectify' && !manualEditor ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <WandSparkles className="h-3.5 w-3.5" />}
+                Otomatis flatkan
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1 text-xs"
+                disabled={!plate?.id || derivedBusy !== null}
+                onClick={() => setManualEditor(true)}
+              >
+                <WandSparkles className="h-3.5 w-3.5" />
+                Atur 4 titik
+              </Button>
+            </div>
+            {manualEditor && imageUrl && (
+              <PerspectiveCropEditor
+                imageUrl={imageUrl}
+                busy={derivedBusy === 'rectify'}
+                onCancel={() => setManualEditor(false)}
+                onApply={(points) => {
+                  generateDerivedImage('rectify', points).then(() => setManualEditor(false));
+                }}
               />
-            ) : (
-              <span className="text-xs text-slate-500">
-                {imageLoading || snapshotName ? 'Memuat gambar…' : 'Tidak ada gambar crop'}
-              </span>
+            )}
+            {derivedImage && (
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-2">
+                <p className="mb-1 text-[11px] text-muted-foreground">
+                  Preview bantuan — gambar asli tetap di atas
+                </p>
+                <img
+                  src={derivedImage.url}
+                  alt={
+                    derivedImage.mode === 'gray'
+                      ? 'Crop gray bersih'
+                      : derivedImage.mode === 'rectify'
+                        ? 'Crop perspektif diluruskan'
+                        : 'Crop ESRGAN'
+                  }
+                  className="max-h-52 w-auto max-w-full rounded object-contain"
+                />
+              </div>
             )}
           </div>
 

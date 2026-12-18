@@ -188,15 +188,53 @@ pub fn start_lpr_system(
                 .and_then(|v| v.clone())
                 .unwrap_or(global_engine);
             let use_fast = effective_engine.trim().eq_ignore_ascii_case("fastalpr");
-            let engine_name = if use_fast { "fastalpr" } else { "rust" };
-            let ocr_model_id = if use_fast {
+            let use_fast_ocr = effective_engine.trim().eq_ignore_ascii_case("fastalpr-ocr");
+            let engine_name = if use_fast || use_fast_ocr { "fastalpr" } else { "rust" };
+            let ocr_model_id = if use_fast || use_fast_ocr {
                 "fastalpr:cct-xs-v2".to_string()
             } else {
                 local_model_id.clone()
             };
 
             let results: Result<(Vec<PlateCandidate>, crate::metrics::EngineCounters), String> =
-                if use_fast {
+                if use_fast_ocr {
+                    match local_engine.detect_plate_crops_from_rgb(
+                        &rgb,
+                        frame.width,
+                        frame.height,
+                        roi,
+                    ) {
+                        Err(error) => Err(error.to_string()),
+                        Ok(crops) => {
+                            let mut candidates = Vec::new();
+                            let mut counters = crate::metrics::EngineCounters::default();
+                            let mut failure = None;
+                            for (bbox, crop) in crops {
+                                counters.ocr_attempted += 1;
+                                let Some(jpeg) = crate::lpr::fastalpr::image_to_jpeg(&crop, 90) else {
+                                    failure = Some("gagal encode crop plat -> JPEG".to_string());
+                                    break;
+                                };
+                                match rt.block_on(fast_client.recognize(jpeg)) {
+                                    Ok(Some(mut candidate)) => {
+                                        counters.ocr_ok += 1;
+                                        candidate.bbox = bbox;
+                                        candidates.push(candidate);
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        failure = Some(error);
+                                        break;
+                                    }
+                                }
+                            }
+                            match failure {
+                                Some(error) => Err(error),
+                                None => Ok((candidates, counters)),
+                            }
+                        }
+                    }
+                } else if use_fast {
                     if tile_grid <= 1 {
                         let encoded = crate::lpr::fastalpr::frame_to_jpeg(
                             &rgb,

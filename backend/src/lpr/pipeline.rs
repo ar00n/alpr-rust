@@ -83,6 +83,51 @@ impl LprPipeline {
         Ok(detection::nms(all, nms_iou))
     }
 
+    /// Deteksi plat dan siapkan crop OCR tanpa menjalankan OCR lokal.
+    pub fn detect_plate_crops_from_rgb(
+        &mut self,
+        frame: &[u8],
+        width: u32,
+        height: u32,
+        roi: Option<crate::models::Roi>,
+    ) -> Result<Vec<(BoundingBox, DynamicImage)>, Box<dyn Error>> {
+        let expected_len = (width as usize) * (height as usize) * 3;
+        if frame.len() != expected_len {
+            return Err("buffer length mismatch".into());
+        }
+
+        let img_buf: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_raw(width, height, frame.to_vec()).ok_or("failed to construct image buffer from raw frame")?;
+        let img = DynamicImage::ImageRgb8(img_buf);
+        let (offset_x, offset_y, img) = match roi {
+            Some(roi) => {
+                let (x, y, w, h) = roi.to_pixels(width, height);
+                if w == 0 || h == 0 {
+                    (0.0, 0.0, img)
+                } else {
+                    (x as f32, y as f32, img.crop_imm(x, y, w, h))
+                }
+            }
+            None => (0.0, 0.0, img),
+        };
+
+        let mut crops = Vec::new();
+        for raw_bbox in self.detect_any(&img)? {
+            let bbox = BoundingBox {
+                x1: raw_bbox.x1 + offset_x,
+                y1: raw_bbox.y1 + offset_y,
+                x2: raw_bbox.x2 + offset_x,
+                y2: raw_bbox.y2 + offset_y,
+                score: raw_bbox.score,
+                class_id: raw_bbox.class_id,
+            };
+            if let Some(crop) = utils::prepare_ocr_crop(&img, &raw_bbox) {
+                crops.push((bbox, crop));
+            }
+        }
+        Ok(crops)
+    }
+
     /// Mengembalikan kandidat plat + counter funnel engine (OCR/penolakan normalisasi).
     pub fn recognize_plate_from_rgb(
         &mut self,

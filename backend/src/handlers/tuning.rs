@@ -161,10 +161,10 @@ pub struct LprEnginePayload {
 )]
 pub async fn get_lpr_engine() -> Json<LprEngineResponse> {
     let raw = config::get("LPR_ENGINE").unwrap_or_else(|| "rust".to_string());
-    let engine = if raw.trim().eq_ignore_ascii_case("fastalpr") {
-        "fastalpr"
-    } else {
-        "rust"
+    let engine = match raw.trim().to_ascii_lowercase().as_str() {
+        "fastalpr" => "fastalpr",
+        "fastalpr-ocr" => "fastalpr-ocr",
+        _ => "rust",
     };
     Json(LprEngineResponse {
         engine: engine.to_string(),
@@ -189,8 +189,10 @@ pub async fn update_lpr_engine(
     Json(payload): Json<LprEnginePayload>,
 ) -> Result<Json<LprEngineResponse>, AppError> {
     let engine = payload.engine.trim().to_ascii_lowercase();
-    if engine != "rust" && engine != "fastalpr" {
-        return Err(AppError::bad_request("Mesin LPR harus 'rust' atau 'fastalpr'"));
+    if engine != "rust" && engine != "fastalpr" && engine != "fastalpr-ocr" {
+        return Err(AppError::bad_request(
+            "Mesin LPR harus 'rust', 'fastalpr', atau 'fastalpr-ocr'",
+        ));
     }
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ('tune.LPR_ENGINE', ?) \

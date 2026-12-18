@@ -108,7 +108,7 @@ pub struct Camera {
     pub exclude_zones: Option<String>,
     /// Area yang diabaikan (poligon bebas): "x1,y1;x2,y2;x3,y3|..." persen.
     pub exclude_polygons: Option<String>,
-    /// Mesin LPR kamera ini: "rust" | "fastalpr" | None (ikut setelan global).
+    /// Mesin LPR kamera ini: "rust" | "fastalpr" | "fastalpr-ocr" | None (ikut setelan global).
     pub lpr_engine: Option<String>,
     /// Kredensial RTSP terenkripsi (JSON {"username","password"}). Tidak dikirim ke klien.
     #[serde(skip)]
@@ -331,7 +331,7 @@ pub struct CameraPayload {
     /// Area yang diabaikan (poligon bebas): "x1,y1;x2,y2;x3,y3|..." persen.
     #[serde(default)]
     pub exclude_polygons: Option<String>,
-    /// Mesin LPR: "rust" | "fastalpr" | null/kosong = ikut setelan global.
+    /// Mesin LPR: "rust" | "fastalpr" | "fastalpr-ocr" | null/kosong = ikut setelan global.
     #[serde(default)]
     pub lpr_engine: Option<String>,
     /// Kredensial RTSP (dienkripsi sebelum disimpan). Kosong = tanpa kredensial.
@@ -540,12 +540,40 @@ pub struct CustomActionResponse {
     pub camera_id: Option<i64>,
     /// false = dijeda (tidak dijalankan saat ada event).
     pub enabled: bool,
+    /// Hasil eksekusi terakhir (otomatis atau replay history).
+    pub last_status: Option<i64>,
+    pub last_ok: Option<bool>,
+    pub last_error: Option<String>,
+    pub last_response: Option<String>,
+    pub last_run_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TestActionResponse {
     pub status: u16,
     pub body: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct TestActionHistoryPayload {
+    /// Jumlah history terbaru yang diuji (default 3, maks 10).
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TestActionHistoryItem {
+    pub plate_read_id: i64,
+    pub plate: String,
+    pub camera_id: Option<i64>,
+    pub status: Option<u16>,
+    pub ok: bool,
+    pub body: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TestActionHistoryResponse {
+    pub results: Vec<TestActionHistoryItem>,
 }
 
 #[cfg(test)]

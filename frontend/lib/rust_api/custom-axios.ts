@@ -1,6 +1,7 @@
 import { useAuthStore } from '@/src/store/useAuthStore';
 import Axios from 'axios';
 import type { AxiosRequestConfig } from 'axios';
+import { encodeSnapshotPath } from './snapshot-path';
 
 export const AXIOS_INSTANCE = Axios.create({
   baseURL: '/', 
@@ -27,10 +28,16 @@ export const customAxios = <T>(
   options?: AxiosRequestConfig
 ): Promise<T> => {
   const source = Axios.CancelToken.source();
-  const promise = AXIOS_INSTANCE({
+  const requestConfig: AxiosRequestConfig = {
     ...config,
     ...options,
     cancelToken: source.token,
+  };
+  if (typeof requestConfig.url === 'string') {
+    requestConfig.url = encodeSnapshotPath(requestConfig.url);
+  }
+  const promise = AXIOS_INSTANCE({
+    ...requestConfig,
   }).then(({ data }) => data);
 
   // @ts-expect-error cancel attached by Orval

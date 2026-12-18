@@ -43,6 +43,22 @@ export default function CamerasSettings() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const savedCamera = editingId === null ? null : cameras?.find((c) => c.id === editingId);
+  const isDirty =
+    savedCamera !== null &&
+    savedCamera !== undefined &&
+    (form.name !== savedCamera.name ||
+      form.rtsp_url !== savedCamera.rtsp_url ||
+      form.fps !== savedCamera.fps ||
+      form.enabled !== savedCamera.enabled ||
+      form.roi !== (savedCamera.roi ?? '') ||
+      form.exclude_zones !== (savedCamera.exclude_zones ?? '') ||
+      form.exclude_polygons !== (savedCamera.exclude_polygons ?? '') ||
+      form.lpr_engine !== (savedCamera.lpr_engine ?? '') ||
+      form.display_zoom !== Boolean(savedCamera.display_zoom) ||
+      form.batch_enabled !== Boolean(savedCamera.batch_enabled) ||
+      form.batch_idle_secs !== (savedCamera.batch_idle_secs ?? 20));
+
   const invalidate = () => queryClient.invalidateQueries({ queryKey: cameraKeys.list });
 
   const saveMutation = useMutation({
@@ -125,6 +141,15 @@ export default function CamerasSettings() {
           <div className="flex items-start gap-2.5 rounded-md border border-emerald-500/50 bg-emerald-500/10 p-3 text-xs text-emerald-600 dark:text-emerald-400">
             <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
             <p className="opacity-90">{success}</p>
+          </div>
+        )}
+        {isDirty && (
+          <div className="flex items-start gap-2.5 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-400">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <p className="opacity-90">
+              Ada perubahan yang <b>belum disimpan</b>. Tekan <b>Simpan Perubahan</b> di bagian
+              bawah form agar nilai baru tersimpan dan dipakai pipeline.
+            </p>
           </div>
         )}
 
@@ -218,6 +243,12 @@ export default function CamerasSettings() {
                 value={form.fps}
                 onChange={(e) => setForm({ ...form, fps: Number(e.target.value) || 1 })}
               />
+              {savedCamera && (
+                <p className="text-xs text-muted-foreground">
+                  Tersimpan di server: <b>{savedCamera.fps} fps</b>. Isian form baru aktif setelah{' '}
+                  <b>Simpan Perubahan</b>.
+                </p>
+              )}
             </div>
           </div>
 
@@ -333,11 +364,12 @@ export default function CamerasSettings() {
             >
               <option value="">Ikut setelan global (Settings → Deteksi)</option>
               <option value="rust">Rust lokal (YOLO + PaddleOCR)</option>
-              <option value="fastalpr">FastALPR sidecar (cct-xs-v2)</option>
+              <option value="fastalpr">FastALPR penuh (deteksi + OCR)</option>
+              <option value="fastalpr-ocr">FastALPR OCR (deteksi Rust)</option>
             </select>
             <p className="text-xs text-muted-foreground">
-              Boleh beda per kamera, mis. POS 7 memakai FastALPR (lebih bagus untuk angka 4)
-              sementara kamera lain tetap Rust. Berlaku otomatis dalam ±5 detik.
+              Bisa beda per kamera. Mode FastALPR OCR memakai deteksi Rust lalu mengirim crop plat ke
+              FastALPR. Berlaku otomatis dalam ±5 detik.
             </p>
           </div>
 

@@ -40,6 +40,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::get_history_handler))
         .routes(routes!(handlers::verify_plate))
         .routes(routes!(handlers::second_opinion))
+        .routes(routes!(handlers::enhance_history_image))
         .routes(routes!(handlers::export_dataset))
         .routes(routes!(handlers::export_dataset_zip))
         .routes(routes!(handlers::get_snapshot))

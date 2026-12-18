@@ -69,9 +69,23 @@ export interface CustomActionResponse {
   /** @nullable */
   body_template?: string | null;
   /** @nullable */
+  camera_id?: number | null;
+  /** @nullable */
   delay_seconds?: number | null;
+  enabled?: boolean;
   headers?: unknown;
   id: number;
+  kind?: string;
+  /** @nullable */
+  last_error?: string | null;
+  /** @nullable */
+  last_ok?: boolean | null;
+  /** @nullable */
+  last_response?: string | null;
+  /** @nullable */
+  last_run_at?: string | null;
+  /** @nullable */
+  last_status?: number | null;
   method: string;
   name: string;
   url: string;

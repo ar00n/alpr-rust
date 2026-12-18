@@ -28,12 +28,10 @@ pub async fn compare_and_store(
         let url = std::env::var("FASTALPR_URL")
             .unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
         let client = FastAlprClient::new(url);
-        let (candidates, _) = client
-            .detect(bytes, (0.0, 0.0))
+        let candidate = client
+            .recognize(bytes)
             .await
             .map_err(|error| error.to_string())?;
-
-        let candidate = candidates.into_iter().next();
         let (plate, raw, confidence, status) = match candidate {
             Some(candidate) => {
                 let status = comparison_status(rust_plate, &candidate.plate);

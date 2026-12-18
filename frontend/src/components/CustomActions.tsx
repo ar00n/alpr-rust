@@ -20,6 +20,47 @@ import {
 } from '@/lib/rust_api/schema';
 import { getErrorMessage } from '../main';
 
+const TELEGRAM_PHOTO_TEMPLATE = `{
+  "chat_id": "-1001234567890",
+  "photo": "\${PLATE_CROP}",
+  "parse_mode": "HTML",
+  "caption": "🚚 <b>\${LICENCE_PLATE}</b>\\nKamera: \${CAMERA_NAME}\\nWaktu: \${TIMESTAMP_LOCAL}"
+}`;
+
+type ActionHistoryItem = {
+  plate_read_id: number;
+  plate: string;
+  camera_id?: number | null;
+  status?: number | null;
+  ok: boolean;
+  body: string;
+  error?: string | null;
+};
+
+function parseProviderError(body?: string | null): string | null {
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === 'object') {
+      const code = parsed.error_code ?? parsed.code;
+      const description = parsed.description ?? parsed.message ?? parsed.error;
+      if (description) {
+        return `${code ? `error_code ${code}: ` : ''}${description}`;
+      }
+    }
+  } catch {
+    // Bukan JSON; tampilkan body mentah di tempat lain.
+  }
+  return null;
+}
+
+function formatActionTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('id-ID');
+}
+
 export default function CustomActions() {
   const queryClient = useQueryClient();
 
@@ -74,6 +115,33 @@ export default function CustomActions() {
     }
   };
   const [rowTest, setRowTest] = useState<{ id: number; ok: boolean; text: string } | null>(null);
+  const [testingHistoryId, setTestingHistoryId] = useState<number | null>(null);
+  const [historyTest, setHistoryTest] = useState<{
+    id: number;
+    results: ActionHistoryItem[];
+    error?: string;
+  } | null>(null);
+
+  const handleTestSavedHistory = async (action: { id: number }) => {
+    setTestingHistoryId(action.id);
+    setHistoryTest(null);
+    try {
+      const res = await AXIOS_INSTANCE.post<{ results: ActionHistoryItem[] }>(
+        `/api/custom-actions/${action.id}/test-history`,
+        { limit: 3 },
+      );
+      setHistoryTest({ id: action.id, results: res.data.results ?? [] });
+      await queryClient.invalidateQueries({ queryKey: getGetCustomActionsQueryKey() });
+    } catch (err: any) {
+      setHistoryTest({
+        id: action.id,
+        results: [],
+        error: getErrorMessage(err) || 'Gagal menguji history',
+      });
+    } finally {
+      setTestingHistoryId(null);
+    }
+  };
 
   const handleTestSaved = async (action: { id: number }) => {
     setTestingId(action.id);
@@ -255,9 +323,14 @@ export default function CustomActions() {
     setHeadersStr('{\n  "Content-Type": "application/json"\n}');
     if (example === 'telegram') {
       setAuthType('NONE');
-      setBodyTemplate(
-        '{\n  "chat_id": "-1001234567890",\n  "parse_mode": "HTML",\n  "text": "🚚 <b>${LICENCE_PLATE}</b>\\nKamera: ${CAMERA_NAME}\\nWaktu: ${TIMESTAMP_LOCAL}"\n}',
+      // Kalau URL Telegram lama masih /sendMessage, arahkan ke /sendPhoto agar
+      // field "photo" dikirim sebagai multipart file.
+      setUrl((current) =>
+        /api\.telegram\.org\/bot[^/]+\/sendMessage(?:\?|$)/i.test(current)
+          ? current.replace(/\/sendMessage(\?|$)/, '/sendPhoto$1')
+          : current,
       );
+      setBodyTemplate(TELEGRAM_PHOTO_TEMPLATE);
     } else {
       setAuthType('BASIC');
       setBodyTemplate(
@@ -265,6 +338,14 @@ export default function CustomActions() {
       );
     }
   };
+
+  const usesPlateCrop = bodyTemplate.includes('${PLATE_CROP}');
+  const isTelegramUrl = /api\.telegram\.org\/bot/i.test(url);
+  const isTelegramSendMessage = /\/sendMessage(?:\?|$)/.test(url);
+  const isTelegramSendPhoto = /\/sendPhoto(?:\?|$)/.test(url);
+  const hasTelegramPhotoField = /"photo"\s*:/.test(bodyTemplate);
+  const telegramPhotoUrlMismatch = isTelegramUrl && usesPlateCrop && !isTelegramSendPhoto;
+  const telegramPhotoFieldMismatch = isTelegramUrl && isTelegramSendPhoto && !hasTelegramPhotoField;
 
   return (
     <div className="space-y-6">
@@ -301,7 +382,7 @@ export default function CustomActions() {
               </div>
               <ul className="list-disc pl-4 text-xs text-muted-foreground space-y-1">
                 <li>
-                  Target URL: <code className="rounded bg-muted px-1">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage</code>
+                  Target URL: <code className="rounded bg-muted px-1">https://api.telegram.org/bot&lt;TOKEN&gt;/sendPhoto</code>
                 </li>
                 <li>Authentication Type: <b>None</b> (token sudah di URL)</li>
                 <li>
@@ -322,7 +403,20 @@ export default function CustomActions() {
                   <b>Token bot terlihat di URL</b> oleh admin di halaman ini; jangan bagikan dashboard
                   ke non-admin, dan rotate token di @BotFather bila bocor
                 </li>
+                <li>
+                  Untuk mengirim crop plat, gunakan endpoint <code className="rounded bg-muted px-1">/sendPhoto</code>,
+                  field <code className="rounded bg-muted px-1">photo</code>, dan variabel{' '}
+                  <code className="rounded bg-muted px-1">{'${PLATE_CROP}'}</code> (bukan{' '}
+                  <code className="rounded bg-muted px-1">/sendMessage</code> + <code className="rounded bg-muted px-1">text</code>).
+                </li>
+                <li>
+                  Setelah disimpan, tombol <b>Test 3 history</b> mengirim crop asli 3 history terakhir sehingga
+                  hasil/error code Telegram bisa dicek langsung di daftar action.
+                </li>
               </ul>
+              <pre className="overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px]">
+                {TELEGRAM_PHOTO_TEMPLATE}
+              </pre>
             </div>
 
             <div className="rounded-md border p-3 space-y-2">
@@ -351,8 +445,10 @@ export default function CustomActions() {
             </div>
 
             <p className="text-xs text-muted-foreground">
-              Variabel yang tersedia ada di tabel di bawah <b>Body Template</b>. Setelah diisi, tekan{' '}
-              <b>Test Action</b> untuk mencoba dengan plat contoh <code>TEST_PLATE_123</code>.
+              Variabel yang tersedia ada di tabel di bawah <b>Body Template</b>. Action dengan{' '}
+              <code>{'${PLATE_CROP}'}</code> mengirim multipart saat ada event kamera dan saat menekan{' '}
+              <b>Test 3 history</b> pada action tersimpan. Tombol <b>Test Action</b> di form hanya untuk
+              template teks karena tidak memiliki file crop kamera.
             </p>
           </CardContent>
         )}
@@ -566,6 +662,7 @@ export default function CustomActions() {
                         ['${TIMESTAMP}', 'waktu kejadian (UTC, RFC3339)', '2026-12-15T00:33:54Z'],
                         ['${TIMESTAMP_LOCAL}', 'waktu lokal, mudah dibaca', '15 Des 2026 07.33 WIB'],
                         ['${CONFIDENCE}', 'tingkat keyakinan (0–1)', '0.97'],
+                        ['${PLATE_CROP}', 'file crop plat (multipart; Telegram pakai field photo)', 'W3007CH_123_crop.webp'],
                       ].map(([code, desc, example]) => (
                         <tr key={code}>
                           <td className="px-2 py-1.5 whitespace-nowrap">
@@ -584,6 +681,41 @@ export default function CustomActions() {
                 </div>
               </div>
             </div>
+
+            {telegramPhotoUrlMismatch && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <p>
+                    Template memakai <code>{'${PLATE_CROP}'}</code>, tetapi URL Telegram masih{' '}
+                    <code>/sendMessage</code>. Telegram hanya menerima file foto lewat{' '}
+                    <code>/sendPhoto</code> dengan field{' '}
+                    <code>{'"photo": "${PLATE_CROP}"'}</code>.
+                  </p>
+                </div>
+                {isTelegramSendMessage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => setUrl(url.replace(/\/sendMessage(\?|$)/, '/sendPhoto$1'))}
+                  >
+                    Ganti ke sendPhoto
+                  </Button>
+                )}
+              </div>
+            )}
+            {telegramPhotoFieldMismatch && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <p>
+                  URL sudah <code>/sendPhoto</code>, tetapi Body Template belum memiliki field{' '}
+                  <code>"photo"</code>. Tambahkan{' '}
+                  <code>{'"photo": "${PLATE_CROP}"'}</code> agar file crop dikirim sebagai foto.
+                </p>
+              </div>
+            )}
 
             {/* Status Messages */}
             {error && (
@@ -757,6 +889,21 @@ export default function CustomActions() {
                         )}
                         <span className="hidden sm:inline">Test</span>
                       </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        title="Kirim crop asli dari 3 history terakhir"
+                        disabled={testingHistoryId === action.id}
+                        onClick={() => handleTestSavedHistory(action)}
+                      >
+                        {testingHistoryId === action.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin sm:mr-1" />
+                        ) : (
+                          <Play className="w-4 h-4 sm:mr-1" />
+                        )}
+                        <span className="hidden sm:inline">Test 3 history</span>
+                      </Button>
                       <Button 
                         variant="outline" 
                         size="sm"
@@ -798,6 +945,83 @@ export default function CustomActions() {
                     >
                       {rowTest.ok ? '✓ Terkirim' : '✗ Gagal'} — {rowTest.text}
                     </p>
+                  )}
+
+                  {/api\.telegram\.org\/bot/i.test(action.url) &&
+                    (!/\/sendPhoto(?:\?|$)/.test(action.url) ||
+                      !`${action.body_template ?? ''}`.includes('${PLATE_CROP}')) && (
+                      <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-400">
+                        Action Telegram ini belum dikonfigurasi untuk foto: gunakan URL{' '}
+                        <code>/sendPhoto</code> dan field{' '}
+                        <code>{'"photo": "${PLATE_CROP}"'}</code>. Klik <b>Edit</b> lalu{' '}
+                        <b>Pakai template</b> Telegram.
+                      </p>
+                    )}
+
+                  {action.last_run_at && (
+                    <div
+                      className={`rounded-md border px-2 py-1.5 text-xs space-y-1 ${
+                        action.last_ok === true || action.last_ok === 1
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      <div className="font-medium">
+                        {action.last_ok === true || action.last_ok === 1
+                          ? '✓ Terakhir berhasil'
+                          : '✗ Terakhir gagal'}
+                        {action.last_status ? ` · HTTP ${action.last_status}` : ''}
+                        {action.last_run_at ? ` · ${formatActionTime(action.last_run_at)}` : ''}
+                      </div>
+                      {action.last_error && <div className="break-words">{action.last_error}</div>}
+                      {parseProviderError(action.last_response) && (
+                        <div className="break-words">{parseProviderError(action.last_response)}</div>
+                      )}
+                      {action.last_response && (
+                        <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-background/60 p-1.5 font-mono text-[11px]">
+                          {action.last_response}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
+                  {historyTest && historyTest.id === action.id && (
+                    <div className="rounded-md border bg-muted/30 p-2.5 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium">Test 3 history terakhir</span>
+                        {historyTest.error && (
+                          <span className="text-destructive break-words">{historyTest.error}</span>
+                        )}
+                      </div>
+                      {historyTest.results.length === 0 && !historyTest.error && (
+                        <p className="text-muted-foreground">Tidak ada hasil.</p>
+                      )}
+                      {historyTest.results.map((item) => (
+                        <div
+                          key={item.plate_read_id}
+                          className={`rounded-md border p-2 space-y-1 ${
+                            item.ok
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                              : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          <div className="font-medium break-words">
+                            {item.ok ? '✓' : '✗'} {item.plate}
+                            {item.status ? ` · HTTP ${item.status}` : ''}
+                            {item.camera_id ? ` · kamera ${item.camera_id}` : ''}
+                          </div>
+                          {item.error && <div className="break-words">{item.error}</div>}
+                          {parseProviderError(item.body) && (
+                            <div className="break-words">{parseProviderError(item.body)}</div>
+                          )}
+                          {item.body && (
+                            <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded bg-background/60 p-1.5 font-mono text-[11px]">
+                              {item.body}
+                            </pre>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   )}
 
                   {expandedId === action.id && (

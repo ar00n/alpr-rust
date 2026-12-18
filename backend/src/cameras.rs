@@ -139,19 +139,29 @@ impl CameraSupervisor {
     }
 
     async fn update(&self, camera: &Camera) -> bool {
-        let handles = self.handles.read().await;
-        match handles.get(&camera.id) {
-            Some(handle) => handle
-                .config_tx
-                .send(CameraConfig {
-                    rtsp_url: crate::camera_auth::build_url(camera, &self.encryption_key),
-                    fps: camera.fps.max(1) as u32,
-                    roi: roi_of(camera),
-                    excludes: excludes_of(camera),
-                })
-                .is_ok(),
-            None => false,
+        let mut handles = self.handles.write().await;
+        let Some(handle) = handles.get_mut(&camera.id) else {
+            return false;
+        };
+
+        let sent = handle
+            .config_tx
+            .send(CameraConfig {
+                rtsp_url: crate::camera_auth::build_url(camera, &self.encryption_key),
+                fps: camera.fps.max(1) as u32,
+                roi: roi_of(camera),
+                excludes: excludes_of(camera),
+            })
+            .is_ok();
+
+        if sent {
+            // Simpan salinan konfigurasi terbaru: watchdog restart dan status
+            // kamera harus memakai FPS/ROI/nama yang baru, bukan nilai saat start.
+            handle.camera = camera.clone();
+            crate::metrics::set_fps(camera.id, camera.fps.max(1) as u64);
         }
+
+        sent
     }
 
     /// Hentikan ingest satu kamera (dan lupakan state backoff-nya).
@@ -332,5 +342,73 @@ impl CameraSupervisor {
     /// Kamera aktif dengan id terkecil (dipakai `/api/stream` tanpa parameter).
     pub async fn first_running(&self) -> Option<i64> {
         self.handles.read().await.keys().min().copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_camera(id: i64, name: &str, fps: i64) -> Camera {
+        Camera {
+            id,
+            name: name.to_string(),
+            rtsp_url: "rtsp://example/stream".to_string(),
+            fps,
+            enabled: true,
+            roi: Some("10,10,90,90".to_string()),
+            exclude_zones: None,
+            exclude_polygons: None,
+            lpr_engine: Some("fastalpr".to_string()),
+            rtsp_auth_enc: None,
+            display_zoom: false,
+            batch_enabled: false,
+            batch_idle_secs: 20,
+        }
+    }
+
+    #[tokio::test]
+    async fn update_replaces_cached_camera_and_fps_metric() {
+        let id = 987_654;
+        crate::metrics::forget(id);
+        let (frame_tx, _) = mpsc::channel(1);
+        let (shutdown_tx, _) = broadcast::channel(1);
+        let supervisor = CameraSupervisor::new(frame_tx, shutdown_tx, Vec::new());
+
+        let old = sample_camera(id, "Lama", 10);
+        let (config_tx, config_rx) = watch::channel(CameraConfig {
+            rtsp_url: old.rtsp_url.clone(),
+            fps: 10,
+            roi: roi_of(&old),
+            excludes: excludes_of(&old),
+        });
+        let (jpeg_tx, _) = broadcast::channel(1);
+        supervisor.handles.write().await.insert(
+            id,
+            CameraHandle {
+                config_tx,
+                jpeg_tx,
+                last_frame: Arc::new(AtomicU64::new(0)),
+                camera: old,
+            },
+        );
+
+        let updated = sample_camera(id, "Baru", 2);
+        assert!(supervisor.update(&updated).await);
+
+        let config = config_rx.borrow();
+        assert_eq!(config.fps, 2);
+        let handles = supervisor.handles.read().await;
+        let handle = handles.get(&id).unwrap();
+        assert_eq!(handle.camera.name, "Baru");
+        assert_eq!(handle.camera.fps, 2);
+        drop(handles);
+        assert_eq!(
+            crate::metrics::camera(id)
+                .fps_configured
+                .load(Ordering::Relaxed),
+            2
+        );
+        crate::metrics::forget(id);
     }
 }

@@ -6,10 +6,14 @@ use reqwest::{Method, Url};
 use std::net::IpAddr;
 
 use crate::{
-    actions::{execute_action, is_ip_allowed},
+    actions::{execute_action, is_ip_allowed, ActionContext},
     crypto::encrypt_data,
     error::{AppError, AppErrorResponse},
-    models::{CreateCustomAction, CustomActionResponse, TestActionResponse, User},
+    lpr::services::gate::record_action_result,
+    models::{
+        CreateCustomAction, CustomActionResponse, TestActionHistoryItem, TestActionHistoryPayload,
+        TestActionHistoryResponse, TestActionResponse, User,
+    },
     state::AppState,
 };
 
@@ -114,6 +118,11 @@ pub async fn add_custom_action(
         kind,
         camera_id: payload.camera_id,
         enabled: true,
+        last_status: None,
+        last_ok: None,
+        last_error: None,
+        last_response: None,
+        last_run_at: None,
     }))
 }
 
@@ -159,6 +168,64 @@ pub async fn test_custom_action(
     Ok(Json(TestActionResponse { status, body }))
 }
 
+struct SavedAction {
+    name: String,
+    method: String,
+    url: String,
+    auth_type: String,
+    auth_data: Option<serde_json::Value>,
+    headers: Option<serde_json::Value>,
+    body_template: Option<String>,
+    kind: String,
+}
+
+async fn load_saved_action(state: &AppState, id: i64) -> Result<SavedAction, AppError> {
+    let row: Option<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT name, method, url, auth_type, auth_data, headers, body_template, kind FROM custom_actions WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    let Some((name, method, url, auth_type, auth_data_raw, headers_raw, body_template, kind)) = row
+    else {
+        return Err(AppError::not_found(format!("Action {} tidak ditemukan", id)));
+    };
+
+    let auth_data = match auth_data_raw.as_deref().filter(|s| !s.is_empty()) {
+        Some(data) => {
+            let decrypted = crate::crypto::decrypt_data(data, &state.encryption_key)?;
+            Some(
+                serde_json::from_str::<serde_json::Value>(&decrypted)
+                    .map_err(|e| AppError::internal(e.to_string()))?,
+            )
+        }
+        None => None,
+    };
+    let headers = headers_raw.and_then(|h| serde_json::from_str::<serde_json::Value>(&h).ok());
+
+    Ok(SavedAction {
+        name,
+        method,
+        url,
+        auth_type,
+        auth_data,
+        headers,
+        body_template,
+        kind,
+    })
+}
+
 #[utoipa::path(
     post,
     path = "/api/custom-actions/{id}/test",
@@ -178,53 +245,185 @@ pub async fn test_saved_action(
     Extension(_user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<Json<TestActionResponse>, AppError> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT name, method, url, auth_type, auth_data, headers, body_template, kind          FROM custom_actions WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| AppError::internal(e.to_string()))?;
-
-    let Some((_name, method, url, auth_type, auth_data_raw, headers_raw, body_template, kind)) = row
-    else {
-        return Err(AppError::not_found(format!("Action {} tidak ditemukan", id)));
-    };
-
-    let auth_data = match auth_data_raw.as_deref().filter(|s| !s.is_empty()) {
-        Some(data) => {
-            let decrypted = crate::crypto::decrypt_data(data, &state.encryption_key)?;
-            Some(
-                serde_json::from_str::<serde_json::Value>(&decrypted)
-                    .map_err(|e| AppError::internal(e.to_string()))?,
-            )
-        }
-        None => None,
-    };
-    let headers_val = headers_raw.and_then(|h| serde_json::from_str::<serde_json::Value>(&h).ok());
+    let action = load_saved_action(&state, id).await?;
 
     let (status, body) = execute_action(
-        &url,
-        &method,
-        body_template.as_deref(),
-        headers_val.as_ref(),
-        &auth_type,
-        auth_data.as_ref(),
-        &crate::actions::ActionContext::sample(),
-        kind.eq_ignore_ascii_case("webhook"),
+        &action.url,
+        &action.method,
+        action.body_template.as_deref(),
+        action.headers.as_ref(),
+        &action.auth_type,
+        action.auth_data.as_ref(),
+        &ActionContext::sample(),
+        action.kind.eq_ignore_ascii_case("webhook"),
     )
     .await?;
 
     Ok(Json(TestActionResponse { status, body }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/custom-actions/{id}/test-history",
+    params(("id" = i64, Path, description = "Action id")),
+    request_body = TestActionHistoryPayload,
+    responses(
+        (status = 200, description = "History replay results", body = TestActionHistoryResponse),
+        (status = 400, description = "Invalid input", body = AppErrorResponse),
+        (status = 401, description = "Unauthorized", body = AppErrorResponse),
+        (status = 404, description = "Action not found", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Custom Actions"
+)]
+/// Uji action memakai crop asli dari N history terakhir (default 3).
+/// Berguna untuk action yang memakai `${PLATE_CROP}`, karena Test biasa
+/// tidak memiliki file crop kamera.
+pub async fn test_saved_action_history(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(payload): Json<TestActionHistoryPayload>,
+) -> Result<Json<TestActionHistoryResponse>, AppError> {
+    let limit = payload.limit.unwrap_or(3).clamp(1, 10);
+    let action = load_saved_action(&state, id).await?;
+
+    let rows: Vec<(
+        i64,
+        String,
+        Option<i64>,
+        f64,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+        Option<String>,
+    )> = sqlx::query_as(
+        r#"
+        SELECT pr.id, pr.plate, pr.camera_id, pr.confidence, pr.plate_crop, pr.timestamp, c.name
+        FROM plate_reads pr
+        LEFT JOIN cameras c ON c.id = pr.camera_id
+        WHERE pr.plate_crop IS NOT NULL
+          AND TRIM(pr.plate_crop) <> ''
+        ORDER BY pr.id DESC
+        LIMIT ?
+        "#,
+    )
+    .bind(i64::from(limit))
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| AppError::internal(e.to_string()))?;
+
+    if rows.is_empty() {
+        return Err(AppError::bad_request(
+            "Belum ada history dengan crop plat untuk diuji",
+        ));
+    }
+
+    let total = rows.len();
+    let allow_retry = action.kind.eq_ignore_ascii_case("webhook");
+    let is_telegram = action.url.contains("api.telegram.org");
+    let mut results = Vec::with_capacity(total);
+
+    for (index, (plate_read_id, plate, camera_id, confidence, crop, timestamp, camera_name)) in
+        rows.into_iter().enumerate()
+    {
+        let crop_path = crop.as_deref().map(|name| {
+            let filename = std::path::Path::new(name)
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or(name);
+            std::path::Path::new(&state.snapshot_dir)
+                .join(filename)
+                .to_string_lossy()
+                .into_owned()
+        });
+        let ctx = ActionContext {
+            plate: plate.clone(),
+            camera_id: camera_id.unwrap_or(0),
+            camera_name: camera_name
+                .unwrap_or_else(|| format!("kamera {}", camera_id.unwrap_or(0))),
+            timestamp: timestamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            confidence: confidence as f32,
+            plate_crop_path: crop_path,
+        };
+
+        match execute_action(
+            &action.url,
+            &action.method,
+            action.body_template.as_deref(),
+            action.headers.as_ref(),
+            &action.auth_type,
+            action.auth_data.as_ref(),
+            &ctx,
+            allow_retry,
+        )
+        .await
+        {
+            Ok((status, body)) => {
+                let ok = (200..300).contains(&status);
+                let error = (!ok).then(|| format!("HTTP {status}"));
+                if ok {
+                    tracing::info!(
+                        "[ACTION TEST] '{}' plat {} sukses HTTP {}",
+                        action.name,
+                        plate,
+                        status
+                    );
+                } else {
+                    tracing::warn!(
+                        "[ACTION TEST] '{}' plat {} gagal HTTP {}: {}",
+                        action.name,
+                        plate,
+                        status,
+                        body.chars().take(500).collect::<String>()
+                    );
+                }
+                record_action_result(
+                    &state.db,
+                    id,
+                    Some(status),
+                    ok,
+                    error.as_deref(),
+                    Some(&body),
+                )
+                .await;
+                results.push(TestActionHistoryItem {
+                    plate_read_id,
+                    plate,
+                    camera_id,
+                    status: Some(status),
+                    ok,
+                    body,
+                    error,
+                });
+            }
+            Err(err) => {
+                let message = err.message.to_string();
+                tracing::warn!(
+                    "[ACTION TEST] '{}' plat {} error: {}",
+                    action.name,
+                    plate,
+                    message
+                );
+                record_action_result(&state.db, id, None, false, Some(&message), None).await;
+                results.push(TestActionHistoryItem {
+                    plate_read_id,
+                    plate,
+                    camera_id,
+                    status: None,
+                    ok: false,
+                    body: String::new(),
+                    error: Some(message),
+                });
+            }
+        }
+
+        // Beri jarak untuk Telegram (batas ±1 pesan/detik per chat).
+        if index + 1 < total && is_telegram {
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        }
+    }
+
+    Ok(Json(TestActionHistoryResponse { results }))
 }
 
 #[utoipa::path(
@@ -241,21 +440,30 @@ pub async fn get_custom_actions(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,
 ) -> Result<Json<Vec<CustomActionResponse>>, AppError> {
-    let records: Vec<(
-        i64,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        String,
-        Option<i64>,
-        bool,
-    )> = sqlx::query_as(
+    #[derive(sqlx::FromRow)]
+    struct CustomActionRow {
+        id: i64,
+        name: String,
+        method: String,
+        url: String,
+        auth_type: String,
+        headers: Option<String>,
+        body_template: Option<String>,
+        delay_seconds: Option<i64>,
+        kind: String,
+        camera_id: Option<i64>,
+        enabled: bool,
+        last_status: Option<i64>,
+        last_ok: Option<i64>,
+        last_error: Option<String>,
+        last_response: Option<String>,
+        last_run_at: Option<String>,
+    }
+
+    let records: Vec<CustomActionRow> = sqlx::query_as(
         r#"
-        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id, enabled
+        SELECT id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id, enabled,
+               last_status, last_ok, last_error, last_response, last_run_at
         FROM custom_actions
         ORDER BY id
         "#,
@@ -266,20 +474,25 @@ pub async fn get_custom_actions(
 
     let actions: Vec<CustomActionResponse> = records
         .into_iter()
-        .map(|(id, name, method, url, auth_type, headers, body_template, delay_seconds, kind, camera_id, enabled)| {
-            CustomActionResponse {
-                id,
-                name,
-                method,
-                url,
-                auth_type,
-                headers: headers.and_then(|h| serde_json::from_str(&h).ok()),
-                body_template,
-                delay_seconds,
-                kind,
-                camera_id,
-                enabled,
-            }
+        .map(|row| CustomActionResponse {
+            id: row.id,
+            name: row.name,
+            method: row.method,
+            url: row.url,
+            auth_type: row.auth_type,
+            headers: row
+                .headers
+                .and_then(|h| serde_json::from_str(&h).ok()),
+            body_template: row.body_template,
+            delay_seconds: row.delay_seconds,
+            kind: row.kind,
+            camera_id: row.camera_id,
+            enabled: row.enabled,
+            last_status: row.last_status,
+            last_ok: row.last_ok.map(|value| value != 0),
+            last_error: row.last_error,
+            last_response: row.last_response,
+            last_run_at: row.last_run_at,
         })
         .collect();
 
@@ -420,6 +633,11 @@ pub async fn update_custom_action(
         kind,
         camera_id: payload.camera_id,
         enabled,
+        last_status: None,
+        last_ok: None,
+        last_error: None,
+        last_response: None,
+        last_run_at: None,
     }))
 }
 
