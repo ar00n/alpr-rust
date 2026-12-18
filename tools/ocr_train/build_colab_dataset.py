@@ -6,7 +6,7 @@ Contoh (dari root repo, butuh pillow+numpy; bisa lewat docker):
 
     docker run --rm -v "$PWD:/app" -v "$PWD/../export:/export" python:3.12-slim bash -c \
       "pip install -q pillow numpy && python /app/tools/ocr_train/build_colab_dataset.py \
-         --out /app/dataset_ocr.zip --synth 3000 --val 300 \
+         --out /app/dataset_ocr.zip --synth 500 --val 100 \
          --api-url http://host.docker.internal:8888 \
          --token $(cat /tmp/jwt.txt) --export-csv /export/dataset.csv"
 
@@ -34,6 +34,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import synth_ocr_dataset as S  # noqa: E402
+from split_dataset import split_real_rows
 
 LAYOUT_RE = re.compile(r"^([A-Z]{1,2})(\d{1,4})([A-Z]{1,3})$")
 
@@ -66,7 +67,8 @@ def main() -> None:
     ap.add_argument("--crops-dir", help="folder berisi file crop (alternatif unduh via API)")
     ap.add_argument("--api-url", default="http://localhost:8888", help="basis URL backend (untuk unduh crop)")
     ap.add_argument("--token", default="", help="JWT admin untuk /api/snapshot/{file}")
-    ap.add_argument("--real-val-frac", type=float, default=0.2, help="porsi crop asli untuk validasi")
+    ap.add_argument("--real-val-frac", type=float, default=0.2, help="porsi crop asli untuk validasi; split per label plat")
+    ap.add_argument("--min-real-train-frac", type=float, default=0.2, help="peringatkan bila porsi crop asli di train di bawah nilai ini")
     args = ap.parse_args()
 
     rng = random.Random(args.seed)
@@ -144,18 +146,17 @@ def main() -> None:
                 continue
             real_rows.append((im, spaced_plate(label)))
 
-        rng.shuffle(real_rows)
-        n_val = int(round(len(real_rows) * args.real_val_frac))
-        for i, (im, label) in enumerate(real_rows):
+        real_train, real_val = split_real_rows(real_rows, rng, args.real_val_frac)
+        for i, (im, label) in enumerate(real_val):
             name = f"real_{i:05d}.jpg"
             im.save(img_dir / name, "JPEG", quality=90)
-            line = f"images/{name}\t{label}"
-            if i < n_val:
-                val_lines.append(line)
-            else:
-                train_lines.append(line)
-                n_real_train += 1
-            n_real += 1
+            val_lines.append(f"images/{name}\t{label}")
+        for i, (im, label) in enumerate(real_train, start=len(real_val)):
+            name = f"real_{i:05d}.jpg"
+            im.save(img_dir / name, "JPEG", quality=90)
+            train_lines.append(f"images/{name}\t{label}")
+        n_real = len(real_train) + len(real_val)
+        n_real_train = len(real_train)
 
     (tmp / "rec_gt_train.txt").write_text("\n".join(train_lines) + "\n", encoding="utf-8")
     (tmp / "rec_gt_val.txt").write_text("\n".join(val_lines) + "\n", encoding="utf-8")
@@ -172,6 +173,12 @@ def main() -> None:
     print(f"  sintetis: {args.synth} train + {args.val} val")
     print(f"  asli    : {n_real} ({n_real_train} train, {n_real - n_real_train} val), dilewati {skipped}")
     print(f"  total   : train {len(train_lines)} baris, val {len(val_lines)} baris")
+    real_train_frac = n_real_train / max(1, len(train_lines))
+    if args.export_csv and real_train_frac < args.min_real_train_frac:
+        print(
+            f"  PERINGATAN: data asli train hanya {real_train_frac:.1%}; "
+            f"target minimal {args.min_real_train_frac:.1%}. Kurangi --synth atau tambah crop asli."
+        )
 
 
 if __name__ == "__main__":

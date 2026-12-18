@@ -42,7 +42,7 @@ Sintetis saja tidak cukup (plat asli = emboss, kotor, timpa, pencahayaan aneh):
    `file,label,plate_ocr,plate_raw` + crop plat yang sudah dikoreksi/diverifikasi.
 2. Salin crop ke `dataset_ocr/images/` lalu tambahkan barisnya ke `rec_gt_train.txt`:
    `images/<namafile>	<label>` (pakai kolom `label`, abaikan yang ragu).
-3. Usahakan **20–40% data asli** dari total; jangan hanya 10 crop.
+3. Usahakan **20–40% data asli** dari total. Dengan 166 crop lengkap saat ini, mulai dari `--synth 500 --val 100`; `--synth 3000` akan membuat porsi data asli terlalu kecil.
 
 ## 3. Latih (PaddleOCR rec)
 
@@ -108,11 +108,12 @@ Catatan performa terukur (CPU 16 thread, RTX tidak dipakai dari Docker "Kiri"):
 # ambil CSV Export dataset dari dashboard (perlu JWT admin):
 curl -s http://localhost:8888/api/history/dataset -H "Authorization: Bearer $TOKEN" -o dataset.csv
 # lalu:
-docker run --rm -v "$PWD:/app" -v "$PWD/..:/export" python:3.12-slim bash -c   "pip install -q pillow numpy && python /app/tools/ocr_train/build_colab_dataset.py      --out /export/dataset_ocr.zip --synth 3000 --val 300      --export-csv /export/dataset.csv --api-url http://host.docker.internal:8888 --token $TOKEN"
+docker run --rm -v "$PWD:/app" -v "$PWD/..:/export" python:3.12-slim bash -c   "pip install -q pillow numpy && python /app/tools/ocr_train/build_colab_dataset.py      --out /export/dataset_ocr.zip --synth 500 --val 100      --export-csv /export/dataset.csv --api-url http://host.docker.internal:8888 --token $TOKEN"
 ```
 
 `build_colab_dataset.py` mengunduh crop asli lewat `GET /api/snapshot/{file}`, mengubah label
-menjadi format berspasi (`B 7673 TDA`), dan mencampur sintetis + asli.
+menjadi format berspasi (`B 7673 TDA`), mencampur sintetis + asli, dan memisahkan crop asli
+berdasarkan label plat agar plat yang sama tidak masuk train dan validation sekaligus.
 
 2. **Buka `tools/ocr_train/colab_train_ocr.ipynb` di Google Colab** (unggah file notebook ke
    Colab atau buka lewat GitHub), pilih **Runtime → Change runtime type → T4 GPU**, lalu
@@ -216,7 +217,7 @@ bobot pra-latih + config), `scripts/start_trainer.ps1`, 2 font plat, template co
 - **History → Export ZIP (CSV+gambar)** mengunduh `plate-dataset.zip` berisi `dataset.csv`
   + `images/` mengikuti filter aktif (kamera, tanggal, status, Confidence < X, cari plat).
   Label `?` tidak disertakan; endpoint `GET /api/history/dataset-zip`.
-  Pakai: `python build_colab_dataset.py --out dataset_ocr.zip --synth 3000 --val 300 --export-csv dataset.csv --crops-dir images`.
+  Pakai: `python build_colab_dataset.py --out dataset_ocr.zip --synth 500 --val 100 --export-csv dataset.csv --crops-dir images`.
 - **Diagnostics → Akurasi Pembacaan**: % perlu koreksi per model OCR/engine (30 hari) dan per
   hari (10 hari terakhir), dari verifikasi History. Kolom `plate_reads.ocr_model` menyimpan
   identitas model saat baris dibaca (mulai migrasi `20261214320000`).
