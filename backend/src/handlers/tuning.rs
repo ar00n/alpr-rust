@@ -29,7 +29,11 @@ const KNOBS: &[Knob] = &[
     Knob { key: "UNCONFIRMED_MIN_CONFIDENCE", default: 0.85, min: 0.5, max: 0.99 },
 ];
 
-const BOOL_KNOBS: &[&str] = &["STORE_UNCONFIRMED", "PLATE_REQUIRE_DIGITS"];
+const BOOL_KNOBS: &[&str] = &[
+    "STORE_UNCONFIRMED",
+    "PLATE_REQUIRE_DIGITS",
+    "SECOND_OPINION_ENABLED",
+];
 
 fn current_values() -> Value {
     let mut map = serde_json::Map::new();
@@ -41,7 +45,7 @@ fn current_values() -> Value {
         map.insert(knob.key.to_string(), json!(rounded));
     }
     for key in BOOL_KNOBS {
-        let default = *key == "PLATE_REQUIRE_DIGITS"; // default: wajib angka = true
+        let default = matches!(*key, "PLATE_REQUIRE_DIGITS" | "SECOND_OPINION_ENABLED");
         map.insert(key.to_string(), json!(config::bool_var(key, default)));
     }
 

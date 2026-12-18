@@ -19,6 +19,7 @@ type Tuning = {
   UNCONFIRMED_MIN_CONFIDENCE: number;
   STORE_UNCONFIRMED: boolean;
   PLATE_REQUIRE_DIGITS: boolean;
+  SECOND_OPINION_ENABLED: boolean;
 };
 
 const QUERY_KEY = ['tuning'];
@@ -264,6 +265,23 @@ export default function TuningSettings() {
             />
           )}
         </div>
+
+        <label className="flex items-start gap-2 rounded-md border border-cyan-500/30 bg-cyan-500/5 p-3 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4"
+            checked={data.SECOND_OPINION_ENABLED}
+            onChange={(e) => set({ SECOND_OPINION_ENABLED: e.target.checked })}
+          />
+          <span>
+            <span className="font-medium">Second opinion FastALPR setelah crop stabil</span>
+            <span className="block text-xs text-muted-foreground">
+              Rust tetap membaca setiap frame. FastALPR hanya dipanggil setelah event plat stabil,
+              secara async dan maksimal 2 proses bersamaan. Hasilnya disimpan sebagai pembanding,
+              tanpa memengaruhi gerbang atau webhook.
+            </span>
+          </span>
+        </label>
 
         <label className="flex items-start gap-2 text-sm">
           <input
