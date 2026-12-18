@@ -9,6 +9,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::{
     error::{AppError, AppErrorResponse},
+    lpr::fastalpr::FastAlprClient,
     models::{PlateRead, User, VerificationStatus, VerifyPlatePayload},
     state::AppState,
 };
@@ -193,6 +194,74 @@ pub async fn get_history_handler(
     }))
 }
 
+/// Verifikasi manusia: plat benar / salah, plat yang seharusnya, atau tidak dapat diverifikasi.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SecondOpinionSuggestion {
+    pub plate: String,
+    pub raw: String,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SecondOpinionResponse {
+    pub model: String,
+    pub suggestions: Vec<SecondOpinionSuggestion>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/history/{id}/second-opinion",
+    params(("id" = i64, Path, description = "ID pembacaan history")),
+    responses(
+        (status = 200, description = "Saran model pembanding", body = SecondOpinionResponse),
+        (status = 404, description = "Crop tidak tersedia", body = AppErrorResponse)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "History"
+)]
+pub async fn second_opinion(
+    State(state): State<AppState>,
+    Extension(_user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<Json<SecondOpinionResponse>, AppError> {
+    let crop: Option<String> = sqlx::query_scalar("SELECT plate_crop FROM plate_reads WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .flatten();
+
+    let crop = crop
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::not_found("Crop plat belum tersedia"))?;
+    let filename = crate::validation::validate_snapshot_filename(&crop)
+        .map_err(|message| AppError::bad_request(message))?;
+    let path = std::path::Path::new(&state.snapshot_dir).join(filename);
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| AppError::not_found("File crop plat tidak ditemukan"))?;
+
+    let url = std::env::var("FASTALPR_URL")
+        .unwrap_or_else(|_| "http://alpr-ocr:8000".to_string());
+    let client = FastAlprClient::new(url);
+    let (candidates, _) = client
+        .detect(bytes, (0.0, 0.0))
+        .await
+        .map_err(|e| AppError::bad_request(format!("Model pembanding tidak tersedia: {e}")))?;
+
+    Ok(Json(SecondOpinionResponse {
+        model: "FastALPR".to_string(),
+        suggestions: candidates
+            .into_iter()
+            .map(|candidate| SecondOpinionSuggestion {
+                plate: candidate.plate,
+                raw: candidate.raw,
+                confidence: candidate.confidence,
+            })
+            .collect(),
+    }))
+}
+
 #[utoipa::path(
     patch,
     path = "/api/history/{id}/verify",
@@ -207,7 +276,6 @@ pub async fn get_history_handler(
     security(("bearer_auth" = [])),
     tag = "History"
 )]
-/// Verifikasi manusia: plat benar / salah, plat yang seharusnya, atau tidak dapat diverifikasi.
 pub async fn verify_plate(
     State(state): State<AppState>,
     Extension(_user): Extension<User>,

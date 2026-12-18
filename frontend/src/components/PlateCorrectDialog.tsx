@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2, Check, X, PencilLine, RotateCcw } from 'lucide-react';
+import { Loader2, Check, X, PencilLine, RotateCcw, Bot } from 'lucide-react';
 
 import {
   Dialog,
@@ -97,6 +97,12 @@ export default function PlateCorrectDialog({
   const [chars, setChars] = useState<string[]>([]);
   const [busy, setBusy] = useState<'correct' | 'verify' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [secondOpinion, setSecondOpinion] = useState<{
+    model: string;
+    suggestions: { plate: string; raw: string; confidence: number }[];
+  } | null>(null);
+  const [secondOpinionLoading, setSecondOpinionLoading] = useState(false);
+  const [secondOpinionError, setSecondOpinionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !plate) return;
@@ -108,6 +114,36 @@ export default function PlateCorrectDialog({
     setError(null);
     setBusy(null);
   }, [open, plate?.id, plate?.plate]);
+
+  useEffect(() => {
+    if (!open || !plate?.id || !plate.plate_crop) {
+      setSecondOpinion(null);
+      setSecondOpinionError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setSecondOpinion(null);
+    setSecondOpinionError(null);
+    setSecondOpinionLoading(true);
+    AXIOS_INSTANCE.post<{
+      model: string;
+      suggestions: { plate: string; raw: string; confidence: number }[];
+    }>(`/api/history/${plate.id}/second-opinion`)
+      .then((response) => {
+        if (!cancelled) setSecondOpinion(response.data);
+      })
+      .catch((err) => {
+        if (!cancelled) setSecondOpinionError(getErrorMessage(err) || 'Saran model tidak tersedia');
+      })
+      .finally(() => {
+        if (!cancelled) setSecondOpinionLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, plate?.id, plate?.plate_crop]);
 
   const snapshotName = plate?.plate_crop || plate?.snapshot_image || '';
   const { data: image, isLoading: imageLoading } = useGetSnapshot(snapshotName);
@@ -257,6 +293,42 @@ export default function PlateCorrectDialog({
               </Badge>
             )}
             <span className="text-[11px]">huruf/angka merah = OCR kurang yakin</span>
+          </div>
+
+          <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-700 dark:text-cyan-300">
+              <Bot className="h-4 w-4" /> Saran model lain (FastALPR)
+            </div>
+            {secondOpinionLoading ? (
+              <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Memeriksa crop dengan model pembanding…
+              </p>
+            ) : secondOpinionError ? (
+              <p className="mt-2 text-xs text-muted-foreground">{secondOpinionError}</p>
+            ) : secondOpinion?.suggestions.length ? (
+              <div className="mt-2 space-y-2">
+                {secondOpinion.suggestions.slice(0, 2).map((suggestion, index) => (
+                  <div key={`${suggestion.plate}-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded border bg-background/70 px-2 py-1.5">
+                    <span className="font-mono text-sm font-bold">{suggestion.plate}</span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {(suggestion.confidence * 100).toFixed(0)}%
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 px-2 text-[11px]"
+                      onClick={() => onTextChange(suggestion.plate)}
+                    >
+                      Gunakan saran
+                    </Button>
+                  </div>
+                ))}
+                <p className="text-[11px] text-muted-foreground">Saran tidak disimpan otomatis. Periksa kembali sebelum menyimpan.</p>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-muted-foreground">Model pembanding tidak menemukan plat.</p>
+            )}
           </div>
 
           <div className="space-y-1.5">
