@@ -102,7 +102,7 @@ pub async fn get_history_handler(
         r#"
         SELECT COUNT(*)
         FROM plate_reads
-        WHERE (?1 IS NULL OR plate LIKE ?1)
+        WHERE (?1 IS NULL OR plate LIKE ?1 OR corrected_plate LIKE ?1)
           AND (?2 IS NULL OR camera_id = ?2)
           AND (?3 IS NULL OR date(timestamp) >= date(?3))
           AND (?4 IS NULL OR date(timestamp) <= date(?4))
@@ -155,7 +155,7 @@ pub async fn get_history_handler(
             bbox,
             source_timestamp
         FROM plate_reads
-        WHERE (?1 IS NULL OR plate LIKE ?1)
+        WHERE (?1 IS NULL OR plate LIKE ?1 OR corrected_plate LIKE ?1)
           AND (?4 IS NULL OR camera_id = ?4)
           AND (?5 IS NULL OR date(timestamp) >= date(?5))
           AND (?6 IS NULL OR date(timestamp) <= date(?6))
